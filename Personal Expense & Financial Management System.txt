@@ -1,0 +1,335 @@
+# Project: Personal Expense & Financial Management System
+
+## 1. Project Objective
+
+Develop a complete Personal Expense & Financial Management System for individual use.
+
+The application should help me manage all my personal financial activities in one place, including:
+
+1. Daily expenses.
+2. Income and money received.
+3. Money given to other people (Lending / Receivables).
+4. Money taken from other people (Borrowing / Payables).
+5. Monthly, quarterly, half-yearly and yearly recurring payments.
+6. EMI and installment management.
+6. EMI and installment management.
+7. Pending payments and payment status.
+8. Payment reminders and due-date tracking.
+9. Monthly, quarterly and yearly financial reports.
+10. Overall financial health and cash-flow monitoring.
+
+This should be a fully functional application with proper CRUD operations, calculations, validations, dashboards, reports and status management.
+
+Do not create only static UI screens. Implement working functionality and proper data management.
+
+---
+
+# 2. Application Layout & Design
+
+Create a modern, professional, clean financial management dashboard.
+
+### Design requirements
+
+- Modern SaaS-style interface.
+- Professional finance dashboard.
+- Responsive design for desktop, tablet and mobile.
+- Sidebar navigation.
+- Top navigation with date, notifications and profile.
+- Clean cards with financial summaries.
+- Proper charts and data visualizations.
+- Consistent colors, typography, spacing and icons.
+- Use reusable components.
+- Proper loading states, empty states and error messages.
+- Confirmation dialogs for delete and important actions.
+- Use INR (₹) as the default currency.
+- Date format: DD-MM-YYYY.
+- Number format: Indian numbering system.
+
+### Suggested color scheme
+
+- Primary: #2563EB
+- Secondary: #0F172A
+- Success: #16A34A
+- Danger: #DC2626
+- Warning: #F59E0B
+- Background: #F8FAFC
+- Card: #FFFFFF
+- Text: #1E293B
+
+---
+
+# 3. Dashboard Module
+
+Create a comprehensive financial dashboard.
+
+### Financial Summary Cards
+
+Display:
+
+1. Total Income.
+2. Total Expenses.
+3. Available Balance.
+4. Total Money Given to Others.
+5. Total Money Received Back.
+6. Total Money Borrowed.
+7. Total Money Repaid.
+8. Pending Receivables.
+9. Pending Payables.
+10. Upcoming Payments.
+
+### Dashboard Charts
+
+Create the following charts:
+
+- Monthly Income vs Expense.
+- Expense Category Breakdown.
+- Monthly Savings Trend.
+- Money Lending vs Recovery.
+- Recurring Payment Overview.
+- Payment Status Distribution.
+
+### Dashboard Sections
+
+**Recent Transactions**
+- Latest income.
+- Latest expenses.
+- Money given.
+- Money received.
+- Payments made.
+
+**Upcoming Payments**
+- Payment title.
+- Amount.
+- Due date.
+- Frequency.
+- Status.
+- Days remaining.
+
+**Pending Money Recovery**
+- Person name.
+- Total given.
+- Amount received.
+- Remaining balance.
+- Expected return date.
+
+**Financial Insights**
+- Highest expense category.
+- Current month's savings.
+- Expense growth compared to last month.
+- Upcoming financial commitments.
+- Overdue payments.
+
+All dashboard figures must be calculated dynamically from actual transactions.
+
+---
+
+# 4. Daily Expense Management
+
+Create a module to record all daily expenses.
+
+### Expense Fields
+
+- Expense ID (Auto Generated)
+- Expense Date
+- Expense Title
+- Category
+- Subcategory
+- Amount
+- Payment Mode
+- Paid From Account
+- Merchant / Shop Name
+- Description / Notes
+- Attachment / Bill Image
+- Tags
+- Created Date
+
+### Expense Categories
+
+Create default categories:
+
+- Food & Drinks
+- Grocery
+- Shopping
+- Transportation
+- Fuel
+- Rent
+- Electricity
+- Water Bill
+- Mobile Recharge
+- Internet
+- Medical
+- Entertainment
+- Travel
+- Education
+- Household
+- Personal Care
+- Insurance
+- EMI
+- Other
+
+Allow users to create, edit and delete categories and subcategories.
+
+### Features
+
+- Add, edit and delete expenses.
+- Quick expense entry.
+- Multiple expenses on the same day.
+- Search and filter by date, category and payment mode.
+- Monthly expense summary.
+- Expense history.
+- Upload bills and receipts.
+- Export expense data to Excel and PDF.
+
+---
+
+# 5. Income Management
+
+Create an income management module.
+
+### Income Sources
+
+- Monthly Salary.
+- Freelancing.
+- Business Income.
+- Interest Income.
+- Investment Returns.
+- Gift Received.
+- Refund.
+- Other Income.
+
+### Fields
+
+- Income Date.
+- Income Source.
+- Income Title.
+- Amount.
+- Received In Account.
+- Payment Mode.
+- Description.
+- Attachment.
+
+### Features
+
+- Add and manage income.
+- Income history.
+- Monthly income reports.
+- Income source analysis.
+- Search and filter.
+
+---
+
+# 6. Money Given to Someone (Lending Management)
+
+This is an important module.
+
+I want to maintain a complete record of money I give to friends, relatives or other people.
+
+### Lending Record Fields
+
+- Lending ID.
+- Person Name.
+- Mobile Number.
+- Amount Given.
+- Date Given.
+- Expected Return Date.
+- Purpose.
+- Interest Type (No Interest / Fixed Interest / Percentage).
+- Interest Rate.
+- Payment Mode.
+- Given From Account.
+- Reference / Transaction ID.
+- Notes.
+- Attachment.
+- Status.
+
+### Lending Status
+
+- Pending.
+- Partially Received.
+- Fully Received.
+- Overdue.
+- Cancelled.
+
+### Recovery Management
+
+A person may return money in multiple installments.
+
+Example:
+
+Person: Rahul
+
+- Total Given: ₹20,000
+- First Received: ₹5,000
+- Second Received: ₹3,000
+- Remaining: ₹12,000
+
+Maintain every recovery transaction separately.
+
+Fields:
+
+- Recovery Date.
+- Person.
+- Lending Reference.
+- Amount Received.
+- Received In Account.
+- Payment Mode.
+- Transaction Reference.
+- Notes.
+
+Automatically calculate:
+
+Remaining Amount = Total Amount Given - Total Amount Received.
+
+### Person-wise Details
+
+Create a person-wise lending history showing:
+
+- Total Money Given.
+- Total Money Received.
+- Remaining Amount.
+- Number of Lending Transactions.
+- Last Transaction Date.
+- Next Expected Return Date.
+- Payment History.
+
+Provide reminders for expected return dates and overdue recoveries.
+
+---
+
+# 7. Money Taken from Someone (Borrowing Management)
+
+I also want to track money that I borrow from other people.
+
+### Borrowing Fields
+
+- Borrowing ID.
+- Person / Lender Name.
+- Mobile Number.
+- Amount Borrowed.
+- Borrowing Date.
+- Expected Repayment Date.
+- Purpose.
+- Interest Type.
+- Interest Rate.
+- Payment Mode.
+- Received In Account.
+- Reference Number.
+- Notes.
+- Attachment.
+- Status.
+
+### Repayment Management
+
+Allow multiple repayment transactions.
+
+Example:
+
+Borrowed: ₹50,000
+
+- First Repayment: ₹10,000
+- Second Repayment: ₹5,000
+- Remaining: ₹35,000
+
+### Status
+
+- Pending
