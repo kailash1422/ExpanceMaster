@@ -1,4 +1,10 @@
-import React, { createContext, useContext, useState, useEffect, useMemo } from 'react';
+import React, { createContext, useContext, useState, useEffect, useMemo, useCallback } from 'react';
+import {
+  increment,
+  onSnapshot,
+  writeBatch,
+  type WriteBatch,
+} from 'firebase/firestore';
 import type {
   Account,
   Category,
@@ -10,6 +16,7 @@ import type {
   RecoveryTransaction,
   RepaymentTransaction,
   AppNotification,
+  SyncStatus,
 } from '../types';
 import {
   initialAccounts,
@@ -21,6 +28,21 @@ import {
   initialRecurring,
 } from '../data/initialData';
 import { generateId, parseDateToISO, getDaysDiff } from '../utils/formatters';
+import { db } from '../firebase/config';
+import {
+  getUserCollectionRef,
+  getUserDocRef,
+  getUserItemDocRef,
+  patchUserItem,
+  removeUserItem,
+  replaceUserDatabase,
+  starterAccounts,
+  stripUndefined,
+  updateUserProfileDoc,
+  upsertUserItem,
+  type FinancialDataSnapshot,
+} from '../firebase/firestoreService';
+import { useAuth } from './AuthContext';
 
 interface FinancialContextType {
   // Data
@@ -32,6 +54,11 @@ interface FinancialContextType {
   borrowings: BorrowingRecord[];
   recurring: RecurringPayment[];
   notifications: AppNotification[];
+
+  // Sync & loading state
+  isDataLoading: boolean;
+  syncStatus: SyncStatus;
+  syncError: string | null;
 
   // Expense operations
   addExpense: (expense: Omit<Expense, 'id' | 'createdAt'>) => void;
@@ -71,8 +98,10 @@ interface FinancialContextType {
   updateAccount: (id: string, account: Partial<Account>) => void;
   deleteAccount: (id: string) => void;
 
-  // System
-  resetAllData: () => void;
+  // System & Cloud DB Management
+  resetAllData: () => Promise<void>;
+  clearAllData: () => Promise<void>;
+  importUserData: (data: FinancialDataSnapshot) => Promise<void>;
   markNotificationRead: (id: string) => void;
   clearNotifications: () => void;
 
@@ -95,648 +124,890 @@ interface FinancialContextType {
 
 const FinancialContext = createContext<FinancialContextType | undefined>(undefined);
 
-const LOCAL_STORAGE_PREFIX = 'FINANCE_APP_';
-
 export const FinancialProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  // Load from LocalStorage with Fallback
-  const [accounts, setAccounts] = useState<Account[]>(() => {
-    const saved = localStorage.getItem(`${LOCAL_STORAGE_PREFIX}ACCOUNTS`);
-    return saved ? JSON.parse(saved) : initialAccounts;
-  });
+  const { user } = useAuth();
+  const uid = user?.uid;
 
-  const [categories, setCategories] = useState<Category[]>(() => {
-    const saved = localStorage.getItem(`${LOCAL_STORAGE_PREFIX}CATEGORIES`);
-    return saved ? JSON.parse(saved) : initialCategories;
-  });
+  const [accounts, setAccounts] = useState<Account[]>([]);
+  const [categories, setCategories] = useState<Category[]>([]);
+  const [expenses, setExpenses] = useState<Expense[]>([]);
+  const [incomes, setIncomes] = useState<Income[]>([]);
+  const [lendings, setLendings] = useState<LendingRecord[]>([]);
+  const [borrowings, setBorrowings] = useState<BorrowingRecord[]>([]);
+  const [recurring, setRecurring] = useState<RecurringPayment[]>([]);
+  const [readNotifications, setReadNotifications] = useState<string[]>([]);
 
-  const [expenses, setExpenses] = useState<Expense[]>(() => {
-    const saved = localStorage.getItem(`${LOCAL_STORAGE_PREFIX}EXPENSES`);
-    return saved ? JSON.parse(saved) : initialExpenses;
-  });
+  const [isDataLoading, setIsDataLoading] = useState<boolean>(Boolean(uid && db));
+  const [syncStatus, setSyncStatus] = useState<SyncStatus>(uid && db ? 'syncing' : 'idle');
+  const [syncError, setSyncError] = useState<string | null>(null);
 
-  const [incomes, setIncomes] = useState<Income[]>(() => {
-    const saved = localStorage.getItem(`${LOCAL_STORAGE_PREFIX}INCOMES`);
-    return saved ? JSON.parse(saved) : initialIncomes;
-  });
-
-  const [lendings, setLendings] = useState<LendingRecord[]>(() => {
-    const saved = localStorage.getItem(`${LOCAL_STORAGE_PREFIX}LENDINGS`);
-    return saved ? JSON.parse(saved) : initialLendings;
-  });
-
-  const [borrowings, setBorrowings] = useState<BorrowingRecord[]>(() => {
-    const saved = localStorage.getItem(`${LOCAL_STORAGE_PREFIX}BORROWINGS`);
-    return saved ? JSON.parse(saved) : initialBorrowings;
-  });
-
-  const [recurring, setRecurring] = useState<RecurringPayment[]>(() => {
-    const saved = localStorage.getItem(`${LOCAL_STORAGE_PREFIX}RECURRING`);
-    return saved ? JSON.parse(saved) : initialRecurring;
-  });
-
-  const [readNotifications, setReadNotifications] = useState<string[]>(() => {
-    const saved = localStorage.getItem(`${LOCAL_STORAGE_PREFIX}READ_NOTIFICATIONS`);
-    return saved ? JSON.parse(saved) : [];
-  });
-
-  // Sync with LocalStorage
+  // Real-time user-wise Firestore subscriptions
   useEffect(() => {
-    localStorage.setItem(`${LOCAL_STORAGE_PREFIX}ACCOUNTS`, JSON.stringify(accounts));
-  }, [accounts]);
-
-  useEffect(() => {
-    localStorage.setItem(`${LOCAL_STORAGE_PREFIX}CATEGORIES`, JSON.stringify(categories));
-  }, [categories]);
-
-  useEffect(() => {
-    localStorage.setItem(`${LOCAL_STORAGE_PREFIX}EXPENSES`, JSON.stringify(expenses));
-  }, [expenses]);
-
-  useEffect(() => {
-    localStorage.setItem(`${LOCAL_STORAGE_PREFIX}INCOMES`, JSON.stringify(incomes));
-  }, [incomes]);
-
-  useEffect(() => {
-    localStorage.setItem(`${LOCAL_STORAGE_PREFIX}LENDINGS`, JSON.stringify(lendings));
-  }, [lendings]);
-
-  useEffect(() => {
-    localStorage.setItem(`${LOCAL_STORAGE_PREFIX}BORROWINGS`, JSON.stringify(borrowings));
-  }, [borrowings]);
-
-  useEffect(() => {
-    localStorage.setItem(`${LOCAL_STORAGE_PREFIX}RECURRING`, JSON.stringify(recurring));
-  }, [recurring]);
-
-  useEffect(() => {
-    localStorage.setItem(`${LOCAL_STORAGE_PREFIX}READ_NOTIFICATIONS`, JSON.stringify(readNotifications));
-  }, [readNotifications]);
-
-  // Adjust account balances
-  const adjustAccountBalance = (accountName: string, delta: number) => {
-    setAccounts((prev) =>
-      prev.map((acc) => {
-        if (acc.name.toLowerCase() === accountName.toLowerCase()) {
-          return { ...acc, balance: acc.balance + delta };
-        }
-        return acc;
-      })
-    );
-  };
-
-  // Expense Handlers
-  const addExpense = (expenseData: Omit<Expense, 'id' | 'createdAt'>) => {
-    const newExpense: Expense = {
-      ...expenseData,
-      id: generateId('EXP'),
-      createdAt: new Date().toISOString(),
-    };
-    setExpenses((prev) => [newExpense, ...prev]);
-    adjustAccountBalance(expenseData.paidFromAccount, -expenseData.amount);
-  };
-
-  const updateExpense = (id: string, updated: Partial<Expense>) => {
-    setExpenses((prev) =>
-      prev.map((item) => {
-        if (item.id === id) {
-          // Adjust balance if amount or account changed
-          const oldAmount = item.amount;
-          const newAmount = updated.amount !== undefined ? updated.amount : oldAmount;
-          const oldAcc = item.paidFromAccount;
-          const newAcc = updated.paidFromAccount || oldAcc;
-
-          if (oldAcc === newAcc) {
-            adjustAccountBalance(oldAcc, oldAmount - newAmount);
-          } else {
-            adjustAccountBalance(oldAcc, oldAmount);
-            adjustAccountBalance(newAcc, -newAmount);
-          }
-          return { ...item, ...updated };
-        }
-        return item;
-      })
-    );
-  };
-
-  const deleteExpense = (id: string) => {
-    const toDelete = expenses.find((e) => e.id === id);
-    if (toDelete) {
-      adjustAccountBalance(toDelete.paidFromAccount, toDelete.amount);
+    if (!uid || !db) {
+      return;
     }
-    setExpenses((prev) => prev.filter((item) => item.id !== id));
-  };
 
-  // Income Handlers
-  const addIncome = (incomeData: Omit<Income, 'id' | 'createdAt'>) => {
-    const newIncome: Income = {
-      ...incomeData,
-      id: generateId('INC'),
-      createdAt: new Date().toISOString(),
+    const loaded = new Set<string>();
+    const TOTAL_SUBSCRIPTIONS = 8;
+    const markLoaded = (key: string) => {
+      loaded.add(key);
+      if (loaded.size >= TOTAL_SUBSCRIPTIONS) {
+        setIsDataLoading(false);
+        setSyncStatus('synced');
+      }
     };
-    setIncomes((prev) => [newIncome, ...prev]);
-    adjustAccountBalance(incomeData.receivedInAccount, incomeData.amount);
-  };
 
-  const updateIncome = (id: string, updated: Partial<Income>) => {
-    setIncomes((prev) =>
-      prev.map((item) => {
-        if (item.id === id) {
-          const oldAmount = item.amount;
-          const newAmount = updated.amount !== undefined ? updated.amount : oldAmount;
-          const oldAcc = item.receivedInAccount;
-          const newAcc = updated.receivedInAccount || oldAcc;
-
-          if (oldAcc === newAcc) {
-            adjustAccountBalance(oldAcc, newAmount - oldAmount);
-          } else {
-            adjustAccountBalance(oldAcc, -oldAmount);
-            adjustAccountBalance(newAcc, newAmount);
-          }
-          return { ...item, ...updated };
-        }
-        return item;
-      })
-    );
-  };
-
-  const deleteIncome = (id: string) => {
-    const toDelete = incomes.find((i) => i.id === id);
-    if (toDelete) {
-      adjustAccountBalance(toDelete.receivedInAccount, -toDelete.amount);
-    }
-    setIncomes((prev) => prev.filter((item) => item.id !== id));
-  };
-
-  // Lending Handlers
-  const addLending = (lendingData: Omit<LendingRecord, 'id' | 'createdAt' | 'recoveries'>) => {
-    const newLending: LendingRecord = {
-      ...lendingData,
-      id: generateId('LEN'),
-      recoveries: [],
-      createdAt: new Date().toISOString(),
+    const handleSnapshotError = (err: Error) => {
+      console.error('Firestore sync error:', err);
+      setSyncStatus('error');
+      setSyncError(err.message || 'Failed to sync with Firebase.');
+      setIsDataLoading(false);
     };
-    setLendings((prev) => [newLending, ...prev]);
-    adjustAccountBalance(lendingData.givenFromAccount, -lendingData.amountGiven);
-  };
 
-  const updateLending = (id: string, updated: Partial<LendingRecord>) => {
-    setLendings((prev) =>
-      prev.map((item) => {
-        if (item.id === id) {
-          return { ...item, ...updated };
+    const unsubProfile = onSnapshot(
+      getUserDocRef(uid),
+      (docSnap) => {
+        if (docSnap.exists()) {
+          const data = docSnap.data();
+          setReadNotifications(Array.isArray(data.readNotifications) ? data.readNotifications : []);
         }
-        return item;
-      })
+        markLoaded('profile');
+      },
+      handleSnapshotError
     );
-  };
 
-  const deleteLending = (id: string) => {
-    const toDelete = lendings.find((l) => l.id === id);
-    if (toDelete) {
-      // Revert initial loan disbursement
-      adjustAccountBalance(toDelete.givenFromAccount, toDelete.amountGiven);
-      // Revert recoveries received
-      toDelete.recoveries.forEach((rec) => {
-        adjustAccountBalance(rec.receivedInAccount, -rec.amountReceived);
-      });
+    const unsubAccounts = onSnapshot(
+      getUserCollectionRef(uid, 'accounts'),
+      (snap) => {
+        const list = snap.docs.map((d) => d.data() as Account);
+        list.sort((a, b) => a.name.localeCompare(b.name));
+        setAccounts(list);
+        markLoaded('accounts');
+      },
+      handleSnapshotError
+    );
+
+    const unsubCategories = onSnapshot(
+      getUserCollectionRef(uid, 'categories'),
+      (snap) => {
+        const list = snap.docs.map((d) => d.data() as Category);
+        list.sort((a, b) => a.name.localeCompare(b.name));
+        setCategories(list);
+        markLoaded('categories');
+      },
+      handleSnapshotError
+    );
+
+    const unsubExpenses = onSnapshot(
+      getUserCollectionRef(uid, 'expenses'),
+      (snap) => {
+        const list = snap.docs.map((d) => d.data() as Expense);
+        list.sort(
+          (a, b) => b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt)
+        );
+        setExpenses(list);
+        markLoaded('expenses');
+      },
+      handleSnapshotError
+    );
+
+    const unsubIncomes = onSnapshot(
+      getUserCollectionRef(uid, 'incomes'),
+      (snap) => {
+        const list = snap.docs.map((d) => d.data() as Income);
+        list.sort(
+          (a, b) => b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt)
+        );
+        setIncomes(list);
+        markLoaded('incomes');
+      },
+      handleSnapshotError
+    );
+
+    const unsubLendings = onSnapshot(
+      getUserCollectionRef(uid, 'lendings'),
+      (snap) => {
+        const list = snap.docs.map((d) => d.data() as LendingRecord);
+        list.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+        setLendings(list);
+        markLoaded('lendings');
+      },
+      handleSnapshotError
+    );
+
+    const unsubBorrowings = onSnapshot(
+      getUserCollectionRef(uid, 'borrowings'),
+      (snap) => {
+        const list = snap.docs.map((d) => d.data() as BorrowingRecord);
+        list.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+        setBorrowings(list);
+        markLoaded('borrowings');
+      },
+      handleSnapshotError
+    );
+
+    const unsubRecurring = onSnapshot(
+      getUserCollectionRef(uid, 'recurring'),
+      (snap) => {
+        const list = snap.docs.map((d) => d.data() as RecurringPayment);
+        list.sort((a, b) => a.nextDueDate.localeCompare(b.nextDueDate));
+        setRecurring(list);
+        markLoaded('recurring');
+      },
+      handleSnapshotError
+    );
+
+    return () => {
+      unsubProfile();
+      unsubAccounts();
+      unsubCategories();
+      unsubExpenses();
+      unsubIncomes();
+      unsubLendings();
+      unsubBorrowings();
+      unsubRecurring();
+    };
+  }, [uid]);
+
+  const runDbAction = useCallback(async (action: () => Promise<void>) => {
+    setSyncStatus('syncing');
+    setSyncError(null);
+    try {
+      await action();
+      setSyncStatus('synced');
+    } catch (err) {
+      console.error('Database write error:', err);
+      setSyncStatus('error');
+      setSyncError(err instanceof Error ? err.message : 'Failed to save changes to Firebase.');
     }
-    setLendings((prev) => prev.filter((item) => item.id !== id));
-  };
+  }, []);
 
-  const addRecovery = (lendingId: string, recoveryData: Omit<RecoveryTransaction, 'id' | 'createdAt'>) => {
+          /**
+           * Accumulates balance changes per account ID and appends a single atomic increment()
+           * update per affected account into the Firestore WriteBatch.
+           */
+          const applyAccountDeltasToBatch = useCallback(
+            (batch: WriteBatch, userId: string, deltas: Array<{ accountName: string; delta: number }>) => {
+              const merged = new Map<string, number>();
+              for (const { accountName, delta } of deltas) {
+                if (!delta) continue;
+                const matched = accounts.find(
+                  (acc) => acc.name.toLowerCase() === accountName.toLowerCase()
+                );
+                if (matched) {
+                  merged.set(matched.id, (merged.get(matched.id) || 0) + delta);
+                }
+}
+merged.forEach((totalDelta, accountId) => {
+  if (totalDelta !== 0) {
+    batch.update(getUserItemDocRef(userId, 'accounts', accountId), {
+      balance: increment(totalDelta),
+    });
+  }
+});
+    },
+[accounts]
+  );
+
+// Expense Handlers
+const addExpense = (expenseData: Omit<Expense, 'id' | 'createdAt'>) => {
+  if (!uid || !db) return;
+  const newExpense: Expense = {
+    ...expenseData,
+    id: generateId('EXP'),
+    createdAt: new Date().toISOString(),
+  };
+  const firestore = db;
+  void runDbAction(async () => {
+    const batch = writeBatch(firestore);
+    batch.set(getUserItemDocRef(uid, 'expenses', newExpense.id), stripUndefined(newExpense));
+    applyAccountDeltasToBatch(batch, uid, [
+      { accountName: expenseData.paidFromAccount, delta: -expenseData.amount },
+    ]);
+    await batch.commit();
+  });
+};
+
+const updateExpense = (id: string, updated: Partial<Expense>) => {
+        if (!uid || !db) return;
+        const item = expenses.find((e) => e.id === id);
+        if (!item) return;
+
+  const oldAmount = item.amount;
+  const newAmount = updated.amount !== undefined ? updated.amount : oldAmount;
+  const oldAcc = item.paidFromAccount;
+  const newAcc = updated.paidFromAccount || oldAcc;
+
+  const deltas =
+    oldAcc === newAcc
+      ? [{ accountName: oldAcc, delta: oldAmount - newAmount }]
+      : [
+        { accountName: oldAcc, delta: oldAmount },
+        { accountName: newAcc, delta: -newAmount },
+      ];
+
+  const firestore = db;
+  void runDbAction(async () => {
+    const batch = writeBatch(firestore);
+    batch.update(getUserItemDocRef(uid, 'expenses', id), stripUndefined(updated));
+    applyAccountDeltasToBatch(batch, uid, deltas);
+    await batch.commit();
+  });
+};
+
+const deleteExpense = (id: string) => {
+  if (!uid || !db) return;
+  const toDelete = expenses.find((e) => e.id === id);
+  const firestore = db;
+  void runDbAction(async () => {
+    const batch = writeBatch(firestore);
+    batch.delete(getUserItemDocRef(uid, 'expenses', id));
+    if (toDelete) {
+      applyAccountDeltasToBatch(batch, uid, [
+        { accountName: toDelete.paidFromAccount, delta: toDelete.amount },
+      ]);
+    }
+    await batch.commit();
+  });
+};
+
+// Income Handlers
+const addIncome = (incomeData: Omit<Income, 'id' | 'createdAt'>) => {
+  if (!uid || !db) return;
+  const newIncome: Income = {
+    ...incomeData,
+    id: generateId('INC'),
+    createdAt: new Date().toISOString(),
+  };
+  const firestore = db;
+  void runDbAction(async () => {
+    const batch = writeBatch(firestore);
+    batch.set(getUserItemDocRef(uid, 'incomes', newIncome.id), stripUndefined(newIncome));
+    applyAccountDeltasToBatch(batch, uid, [
+      { accountName: incomeData.receivedInAccount, delta: incomeData.amount },
+    ]);
+    await batch.commit();
+  });
+};
+
+const updateIncome = (id: string, updated: Partial<Income>) => {
+        if (!uid || !db) return;
+        const item = incomes.find((i) => i.id === id);
+        if (!item) return;
+
+  const oldAmount = item.amount;
+  const newAmount = updated.amount !== undefined ? updated.amount : oldAmount;
+  const oldAcc = item.receivedInAccount;
+  const newAcc = updated.receivedInAccount || oldAcc;
+
+  const deltas =
+    oldAcc === newAcc
+      ? [{ accountName: oldAcc, delta: newAmount - oldAmount }]
+      : [
+        { accountName: oldAcc, delta: -oldAmount },
+        { accountName: newAcc, delta: newAmount },
+      ];
+
+  const firestore = db;
+  void runDbAction(async () => {
+    const batch = writeBatch(firestore);
+    batch.update(getUserItemDocRef(uid, 'incomes', id), stripUndefined(updated));
+    applyAccountDeltasToBatch(batch, uid, deltas);
+    await batch.commit();
+  });
+};
+
+const deleteIncome = (id: string) => {
+  if (!uid || !db) return;
+  const toDelete = incomes.find((i) => i.id === id);
+  const firestore = db;
+  void runDbAction(async () => {
+    const batch = writeBatch(firestore);
+    batch.delete(getUserItemDocRef(uid, 'incomes', id));
+    if (toDelete) {
+      applyAccountDeltasToBatch(batch, uid, [
+        { accountName: toDelete.receivedInAccount, delta: -toDelete.amount },
+      ]);
+    }
+    await batch.commit();
+  });
+};
+
+// Lending Handlers
+const addLending = (lendingData: Omit<LendingRecord, 'id' | 'createdAt' | 'recoveries'>) => {
+  if (!uid || !db) return;
+  const newLending: LendingRecord = {
+    ...lendingData,
+    id: generateId('LEN'),
+    recoveries: [],
+    createdAt: new Date().toISOString(),
+  };
+  const firestore = db;
+  void runDbAction(async () => {
+    const batch = writeBatch(firestore);
+    batch.set(getUserItemDocRef(uid, 'lendings', newLending.id), stripUndefined(newLending));
+    applyAccountDeltasToBatch(batch, uid, [
+      { accountName: lendingData.givenFromAccount, delta: -lendingData.amountGiven },
+    ]);
+    await batch.commit();
+  });
+};
+
+const updateLending = (id: string, updated: Partial<LendingRecord>) => {
+  if (!uid) return;
+  void runDbAction(() => patchUserItem(uid, 'lendings', id, updated as Record<string, unknown>));
+};
+
+const deleteLending = (id: string) => {
+  if (!uid || !db) return;
+  const toDelete = lendings.find((l) => l.id === id);
+  const firestore = db;
+  void runDbAction(async () => {
+    const batch = writeBatch(firestore);
+    batch.delete(getUserItemDocRef(uid, 'lendings', id));
+    if (toDelete) {
+      const deltas = [
+        { accountName: toDelete.givenFromAccount, delta: toDelete.amountGiven },
+        ...toDelete.recoveries.map((rec) => ({
+          accountName: rec.receivedInAccount,
+          delta: -rec.amountReceived,
+        })),
+      ];
+      applyAccountDeltasToBatch(batch, uid, deltas);
+    }
+    await batch.commit();
+  });
+};
+
+  const addRecovery = (
+    lendingId: string,
+    recoveryData: Omit<RecoveryTransaction, 'id' | 'createdAt'>
+  ) => {
+    if (!uid || !db) return;
+    const item = lendings.find((l) => l.id === lendingId);
+    if (!item) return;
+
     const newRecovery: RecoveryTransaction = {
       ...recoveryData,
       id: generateId('REC'),
       createdAt: new Date().toISOString(),
     };
 
-    setLendings((prev) =>
-      prev.map((item) => {
-        if (item.id === lendingId) {
-          const updatedRecoveries = [...item.recoveries, newRecovery];
-          const totalReceived = updatedRecoveries.reduce((sum, r) => sum + r.amountReceived, 0);
-          let newStatus = item.status;
-          if (totalReceived >= item.amountGiven) {
-            newStatus = 'Fully Received';
-          } else if (totalReceived > 0) {
-            newStatus = 'Partially Received';
-          }
-          return {
-            ...item,
-            recoveries: updatedRecoveries,
-            status: newStatus,
-          };
-        }
-        return item;
-      })
-    );
+    const updatedRecoveries = [...item.recoveries, newRecovery];
+    const totalReceived = updatedRecoveries.reduce((sum, r) => sum + r.amountReceived, 0);
+    let newStatus = item.status;
+    if (totalReceived >= item.amountGiven) {
+      newStatus = 'Fully Received';
+    } else if (totalReceived > 0) {
+      newStatus = 'Partially Received';
+    }
 
-    adjustAccountBalance(recoveryData.receivedInAccount, recoveryData.amountReceived);
+    const firestore = db;
+    void runDbAction(async () => {
+      const batch = writeBatch(firestore);
+      batch.update(
+        getUserItemDocRef(uid, 'lendings', lendingId),
+        stripUndefined({
+          recoveries: updatedRecoveries,
+          status: newStatus,
+        })
+      );
+      applyAccountDeltasToBatch(batch, uid, [
+        { accountName: recoveryData.receivedInAccount, delta: recoveryData.amountReceived },
+      ]);
+      await batch.commit();
+    });
   };
 
   const deleteRecovery = (lendingId: string, recoveryId: string) => {
-    setLendings((prev) =>
-      prev.map((item) => {
-        if (item.id === lendingId) {
-          const recToDelete = item.recoveries.find((r) => r.id === recoveryId);
-          if (recToDelete) {
-            adjustAccountBalance(recToDelete.receivedInAccount, -recToDelete.amountReceived);
-          }
-          const updatedRecoveries = item.recoveries.filter((r) => r.id !== recoveryId);
-          const totalReceived = updatedRecoveries.reduce((sum, r) => sum + r.amountReceived, 0);
-          let newStatus = item.status;
-          if (totalReceived >= item.amountGiven) {
-            newStatus = 'Fully Received';
-          } else if (totalReceived > 0) {
-            newStatus = 'Partially Received';
-          } else {
-            newStatus = 'Pending';
-          }
-          return {
-            ...item,
-            recoveries: updatedRecoveries,
-            status: newStatus,
-          };
-        }
-        return item;
-      })
-    );
+    if (!uid || !db) return;
+    const item = lendings.find((l) => l.id === lendingId);
+    if (!item) return;
+
+    const recToDelete = item.recoveries.find((r) => r.id === recoveryId);
+    const updatedRecoveries = item.recoveries.filter((r) => r.id !== recoveryId);
+    const totalReceived = updatedRecoveries.reduce((sum, r) => sum + r.amountReceived, 0);
+
+    let newStatus = item.status;
+    if (totalReceived >= item.amountGiven) {
+      newStatus = 'Fully Received';
+    } else if (totalReceived > 0) {
+      newStatus = 'Partially Received';
+    } else {
+      newStatus = 'Pending';
+    }
+
+    const firestore = db;
+    void runDbAction(async () => {
+      const batch = writeBatch(firestore);
+      batch.update(
+        getUserItemDocRef(uid, 'lendings', lendingId),
+        stripUndefined({
+          recoveries: updatedRecoveries,
+          status: newStatus,
+        })
+      );
+      if (recToDelete) {
+        applyAccountDeltasToBatch(batch, uid, [
+          { accountName: recToDelete.receivedInAccount, delta: -recToDelete.amountReceived },
+        ]);
+      }
+      await batch.commit();
+    });
   };
 
   // Borrowing Handlers
-  const addBorrowing = (borrowingData: Omit<BorrowingRecord, 'id' | 'createdAt' | 'repayments'>) => {
-    const newBorrowing: BorrowingRecord = {
-      ...borrowingData,
-      id: generateId('BOR'),
-      repayments: [],
-      createdAt: new Date().toISOString(),
-    };
-    setBorrowings((prev) => [newBorrowing, ...prev]);
-    adjustAccountBalance(borrowingData.receivedInAccount, borrowingData.amountBorrowed);
-  };
-
-  const updateBorrowing = (id: string, updated: Partial<BorrowingRecord>) => {
-    setBorrowings((prev) =>
-      prev.map((item) => {
-        if (item.id === id) {
-          return { ...item, ...updated };
-        }
-        return item;
-      })
-    );
-  };
-
-  const deleteBorrowing = (id: string) => {
-    const toDelete = borrowings.find((b) => b.id === id);
-    if (toDelete) {
-      adjustAccountBalance(toDelete.receivedInAccount, -toDelete.amountBorrowed);
-      toDelete.repayments.forEach((rep) => {
-        adjustAccountBalance(rep.paidFromAccount, rep.amountPaid);
+    const addBorrowing = (
+      borrowingData: Omit<BorrowingRecord, 'id' | 'createdAt' | 'repayments'>
+    ) => {
+      if (!uid || !db) return;
+      const newBorrowing: BorrowingRecord = {
+        ...borrowingData,
+        id: generateId('BOR'),
+        repayments: [],
+        createdAt: new Date().toISOString(),
+      };
+      const firestore = db;
+      void runDbAction(async () => {
+        const batch = writeBatch(firestore);
+        batch.set(getUserItemDocRef(uid, 'borrowings', newBorrowing.id), stripUndefined(newBorrowing));
+        applyAccountDeltasToBatch(batch, uid, [
+          { accountName: borrowingData.receivedInAccount, delta: borrowingData.amountBorrowed },
+        ]);
+        await batch.commit();
       });
-    }
-    setBorrowings((prev) => prev.filter((item) => item.id !== id));
-  };
-
-  const addRepayment = (borrowingId: string, repaymentData: Omit<RepaymentTransaction, 'id' | 'createdAt'>) => {
-    const newRepayment: RepaymentTransaction = {
-      ...repaymentData,
-      id: generateId('REP'),
-      createdAt: new Date().toISOString(),
     };
 
-    setBorrowings((prev) =>
-      prev.map((item) => {
-        if (item.id === borrowingId) {
-          const updatedRepayments = [...item.repayments, newRepayment];
-          const totalRepaid = updatedRepayments.reduce((sum, r) => sum + r.amountPaid, 0);
-          let newStatus = item.status;
-          if (totalRepaid >= item.amountBorrowed) {
-            newStatus = 'Fully Repaid';
-          } else if (totalRepaid > 0) {
-            newStatus = 'Partially Repaid';
-          }
-          return {
-            ...item,
-            repayments: updatedRepayments,
-            status: newStatus,
-          };
+    const updateBorrowing = (id: string, updated: Partial<BorrowingRecord>) => {
+      if (!uid) return;
+      void runDbAction(() => patchUserItem(uid, 'borrowings', id, updated as Record<string, unknown>));
+    };
+
+    const deleteBorrowing = (id: string) => {
+      if (!uid || !db) return;
+      const toDelete = borrowings.find((b) => b.id === id);
+      const firestore = db;
+      void runDbAction(async () => {
+        const batch = writeBatch(firestore);
+        batch.delete(getUserItemDocRef(uid, 'borrowings', id));
+        if (toDelete) {
+          const deltas = [
+            { accountName: toDelete.receivedInAccount, delta: -toDelete.amountBorrowed },
+            ...toDelete.repayments.map((rep) => ({
+              accountName: rep.paidFromAccount,
+              delta: rep.amountPaid,
+            })),
+          ];
+          applyAccountDeltasToBatch(batch, uid, deltas);
         }
-        return item;
-      })
-    );
+        await batch.commit();
+      });
+    };
 
-    adjustAccountBalance(repaymentData.paidFromAccount, -repaymentData.amountPaid);
-  };
+      const addRepayment = (
+        borrowingId: string,
+        repaymentData: Omit<RepaymentTransaction, 'id' | 'createdAt'>
+      ) => {
+        if (!uid || !db) return;
+        const item = borrowings.find((b) => b.id === borrowingId);
+        if (!item) return;
 
-  const deleteRepayment = (borrowingId: string, repaymentId: string) => {
-    setBorrowings((prev) =>
-      prev.map((item) => {
-        if (item.id === borrowingId) {
-          const repToDelete = item.repayments.find((r) => r.id === repaymentId);
+        const newRepayment: RepaymentTransaction = {
+          ...repaymentData,
+          id: generateId('REP'),
+          createdAt: new Date().toISOString(),
+        };
+
+        const updatedRepayments = [...item.repayments, newRepayment];
+        const totalRepaid = updatedRepayments.reduce((sum, r) => sum + r.amountPaid, 0);
+        let newStatus = item.status;
+        if (totalRepaid >= item.amountBorrowed) {
+          newStatus = 'Fully Repaid';
+        } else if (totalRepaid > 0) {
+          newStatus = 'Partially Repaid';
+        }
+
+        const firestore = db;
+        void runDbAction(async () => {
+          const batch = writeBatch(firestore);
+          batch.update(
+            getUserItemDocRef(uid, 'borrowings', borrowingId),
+            stripUndefined({
+              repayments: updatedRepayments,
+              status: newStatus,
+            })
+          );
+          applyAccountDeltasToBatch(batch, uid, [
+            { accountName: repaymentData.paidFromAccount, delta: -repaymentData.amountPaid },
+          ]);
+          await batch.commit();
+        });
+      };
+
+      const deleteRepayment = (borrowingId: string, repaymentId: string) => {
+        if (!uid || !db) return;
+        const item = borrowings.find((b) => b.id === borrowingId);
+        if (!item) return;
+
+        const repToDelete = item.repayments.find((r) => r.id === repaymentId);
+        const updatedRepayments = item.repayments.filter((r) => r.id !== repaymentId);
+        const totalRepaid = updatedRepayments.reduce((sum, r) => sum + r.amountPaid, 0);
+
+        let newStatus = item.status;
+        if (totalRepaid >= item.amountBorrowed) {
+          newStatus = 'Fully Repaid';
+        } else if (totalRepaid > 0) {
+          newStatus = 'Partially Repaid';
+        } else {
+          newStatus = 'Pending';
+        }
+
+        const firestore = db;
+        void runDbAction(async () => {
+          const batch = writeBatch(firestore);
+          batch.update(
+            getUserItemDocRef(uid, 'borrowings', borrowingId),
+            stripUndefined({
+              repayments: updatedRepayments,
+              status: newStatus,
+            })
+          );
           if (repToDelete) {
-            adjustAccountBalance(repToDelete.paidFromAccount, repToDelete.amountPaid);
+            applyAccountDeltasToBatch(batch, uid, [
+              { accountName: repToDelete.paidFromAccount, delta: repToDelete.amountPaid },
+            ]);
           }
-          const updatedRepayments = item.repayments.filter((r) => r.id !== repaymentId);
-          const totalRepaid = updatedRepayments.reduce((sum, r) => sum + r.amountPaid, 0);
-          let newStatus = item.status;
-          if (totalRepaid >= item.amountBorrowed) {
-            newStatus = 'Fully Repaid';
-          } else if (totalRepaid > 0) {
-            newStatus = 'Partially Repaid';
-          } else {
-            newStatus = 'Pending';
-          }
+          await batch.commit();
+        });
+      };
+
+      // Recurring Handlers
+      const addRecurring = (recurringData: Omit<RecurringPayment, 'id'>) => {
+        if (!uid) return;
+        const newRec: RecurringPayment = {
+          ...recurringData,
+          id: generateId('REC-PAY'),
+        };
+        void runDbAction(() => upsertUserItem(uid, 'recurring', newRec));
+      };
+
+      const updateRecurring = (id: string, updated: Partial<RecurringPayment>) => {
+        if (!uid) return;
+        void runDbAction(() => patchUserItem(uid, 'recurring', id, updated as Record<string, unknown>));
+      };
+
+      const deleteRecurring = (id: string) => {
+        if (!uid) return;
+        void runDbAction(() => removeUserItem(uid, 'recurring', id));
+      };
+
+      const markRecurringPaid = (id: string, paymentDate?: string) => {
+        if (!uid || !db) return;
+        const item = recurring.find((r) => r.id === id);
+        if (!item) return;
+
+        const actualDate = paymentDate || parseDateToISO();
+          const newExpense: Expense = {
+            id: generateId('EXP'),
+            title: `${item.title} (Auto Payment)`,
+            date: actualDate,
+            category: item.category,
+            amount: item.amount,
+            paymentMode: 'Net Banking',
+            paidFromAccount: item.linkedAccount,
+            description: `Recurring payment for ${item.title}`,
+            tags: ['recurring', item.type.toLowerCase()],
+        createdAt: new Date().toISOString(),
+    };
+
+      const currentDate = new Date(item.nextDueDate);
+      const nextDate = new Date(currentDate);
+
+      switch (item.frequency) {
+        case 'Monthly':
+          nextDate.setMonth(nextDate.getMonth() + 1);
+          break;
+        case 'Quarterly':
+          nextDate.setMonth(nextDate.getMonth() + 3);
+          break;
+        case 'Half-Yearly':
+          nextDate.setMonth(nextDate.getMonth() + 6);
+          break;
+        case 'Yearly':
+          nextDate.setFullYear(nextDate.getFullYear() + 1);
+          break;
+      }
+
+      const newNextDue = parseDateToISO(nextDate);
+      const newPaidCount = item.paidInstallments + 1;
+      const isCompleted = item.totalInstallments ? newPaidCount >= item.totalInstallments : false;
+
+        const firestore = db;
+        void runDbAction(async () => {
+          const batch = writeBatch(firestore);
+          batch.set(getUserItemDocRef(uid, 'expenses', newExpense.id), stripUndefined(newExpense));
+          applyAccountDeltasToBatch(batch, uid, [
+            { accountName: item.linkedAccount, delta: -item.amount },
+          ]);
+          batch.update(
+            getUserItemDocRef(uid, 'recurring', id),
+            stripUndefined({
+              nextDueDate: newNextDue,
+              paidInstallments: newPaidCount,
+              status: isCompleted ? 'Completed' : 'Active',
+            })
+          );
+          await batch.commit();
+        });
+      };
+
+      // Categories & Accounts
+      const addCategory = (cat: Omit<Category, 'id'>) => {
+        if (!uid) return;
+        const newCat: Category = { ...cat, id: generateId('CAT') };
+        void runDbAction(() => upsertUserItem(uid, 'categories', newCat));
+      };
+
+      const updateCategory = (id: string, cat: Partial<Category>) => {
+        if (!uid) return;
+        void runDbAction(() => patchUserItem(uid, 'categories', id, cat as Record<string, unknown>));
+      };
+
+      const deleteCategory = (id: string) => {
+        if (!uid) return;
+        void runDbAction(() => removeUserItem(uid, 'categories', id));
+      };
+
+      const addAccount = (acc: Omit<Account, 'id'>) => {
+        if (!uid) return;
+        const newAcc: Account = { ...acc, id: generateId('ACC') };
+        void runDbAction(() => upsertUserItem(uid, 'accounts', newAcc));
+      };
+
+      const updateAccount = (id: string, acc: Partial<Account>) => {
+        if (!uid) return;
+        void runDbAction(() => patchUserItem(uid, 'accounts', id, acc as Record<string, unknown>));
+      };
+
+      const deleteAccount = (id: string) => {
+        if (!uid) return;
+        void runDbAction(() => removeUserItem(uid, 'accounts', id));
+      };
+
+        const resetAllData = async () => {
+          if (!uid) return;
+          await runDbAction(() =>
+            replaceUserDatabase(uid, {
+              accounts: initialAccounts,
+              categories: initialCategories,
+              expenses: initialExpenses,
+              incomes: initialIncomes,
+              lendings: initialLendings,
+              borrowings: initialBorrowings,
+              recurring: initialRecurring,
+            })
+          );
+        };
+
+        const clearAllData = async () => {
+          if (!uid) return;
+          await runDbAction(() =>
+            replaceUserDatabase(uid, {
+              accounts: starterAccounts,
+              categories: initialCategories,
+              expenses: [],
+              incomes: [],
+              lendings: [],
+              borrowings: [],
+              recurring: [],
+            })
+          );
+        };
+
+        const importUserData = async (data: FinancialDataSnapshot) => {
+          if (!uid) return;
+          await runDbAction(() => replaceUserDatabase(uid, data));
+        };
+
+        const markNotificationRead = (id: string) => {
+          if (!uid) return;
+          if (readNotifications.includes(id)) return;
+          const next = [...readNotifications, id];
+          setReadNotifications(next);
+          void runDbAction(() => updateUserProfileDoc(uid, { readNotifications: next }));
+        };
+
+        const clearNotifications = () => {
+          if (!uid) return;
+          const allIds = notifications.map((n) => n.id);
+          setReadNotifications(allIds);
+          void runDbAction(() => updateUserProfileDoc(uid, { readNotifications: allIds }));
+        };
+
+        // Dynamic Summaries
+        const summary = useMemo(() => {
+          const totalIncome = incomes.reduce((acc, curr) => acc + curr.amount, 0);
+          const totalExpenses = expenses.reduce((acc, curr) => acc + curr.amount, 0);
+
+          const availableBalance = accounts.reduce((acc, curr) => acc + curr.balance, 0);
+
+          const totalMoneyGiven = lendings.reduce((acc, curr) => acc + curr.amountGiven, 0);
+          const totalMoneyReceivedBack = lendings.reduce(
+            (acc, curr) => acc + curr.recoveries.reduce((sum, r) => sum + r.amountReceived, 0),
+            0
+          );
+          const pendingReceivables = totalMoneyGiven - totalMoneyReceivedBack;
+
+          const totalMoneyBorrowed = borrowings.reduce((acc, curr) => acc + curr.amountBorrowed, 0);
+          const totalMoneyRepaid = borrowings.reduce(
+            (acc, curr) => acc + curr.repayments.reduce((sum, r) => sum + r.amountPaid, 0),
+            0
+          );
+          const pendingPayables = totalMoneyBorrowed - totalMoneyRepaid;
+
+          const upcomingPaymentsTotal = recurring
+            .filter((r) => r.status === 'Active')
+            .reduce((acc, curr) => acc + curr.amount, 0);
+
+          const netCashFlow = totalIncome - totalExpenses;
+          const savingsRate = totalIncome > 0 ? ((totalIncome - totalExpenses) / totalIncome) * 100 : 0;
+
           return {
-            ...item,
-            repayments: updatedRepayments,
-            status: newStatus,
+            totalIncome,
+            totalExpenses,
+            availableBalance,
+            totalMoneyGiven,
+            totalMoneyReceivedBack,
+            totalMoneyBorrowed,
+            totalMoneyRepaid,
+            pendingReceivables,
+            pendingPayables,
+            upcomingPaymentsTotal,
+            netCashFlow,
+            savingsRate,
           };
+        }, [incomes, expenses, accounts, lendings, borrowings, recurring]);
+
+        // Notifications calculation
+        const notifications = useMemo(() => {
+          const notifs: AppNotification[] = [];
+
+          lendings.forEach((len) => {
+            const received = len.recoveries.reduce((s, r) => s + r.amountReceived, 0);
+            const remaining = len.amountGiven - received;
+            if (remaining > 0 && len.status !== 'Cancelled') {
+              const { days, isOverdue } = getDaysDiff(len.expectedReturnDate);
+              if (isOverdue) {
+                notifs.push({
+                  id: `notif-len-overdue-${len.id}`,
+                  title: `Overdue Loan: ${len.personName}`,
+                  message: `Payment of ₹${remaining.toLocaleString('en-IN')} was due on ${len.expectedReturnDate} (${days} days overdue).`,
+                  type: 'danger',
+                  date: len.expectedReturnDate,
+                  linkTab: 'lending',
+                  read: readNotifications.includes(`notif-len-overdue-${len.id}`),
+                });
+              } else if (days <= 7) {
+                notifs.push({
+                  id: `notif-len-upcoming-${len.id}`,
+                  title: `Upcoming Recovery: ${len.personName}`,
+                  message: `₹${remaining.toLocaleString('en-IN')} expected return in ${days === 0 ? 'today' : `${days} days`}.`,
+                  type: 'warning',
+                  date: len.expectedReturnDate,
+                  linkTab: 'lending',
+                  read: readNotifications.includes(`notif-len-upcoming-${len.id}`),
+                });
+              }
+            }
+          });
+
+          recurring.forEach((rec) => {
+            if (rec.status === 'Active') {
+              const { days, isOverdue } = getDaysDiff(rec.nextDueDate);
+              if (isOverdue) {
+                notifs.push({
+                  id: `notif-rec-overdue-${rec.id}`,
+                  title: `Overdue Payment: ${rec.title}`,
+                  message: `Amount ₹${rec.amount.toLocaleString('en-IN')} was due on ${rec.nextDueDate}.`,
+                  type: 'danger',
+                  date: rec.nextDueDate,
+                  linkTab: 'recurring',
+                  read: readNotifications.includes(`notif-rec-overdue-${rec.id}`),
+                });
+              } else if (days <= 5) {
+                notifs.push({
+                  id: `notif-rec-upcoming-${rec.id}`,
+                  title: `Due Soon: ${rec.title}`,
+                  message: `Amount ₹${rec.amount.toLocaleString('en-IN')} due in ${days === 0 ? 'today' : `${days} days`}.`,
+                  type: 'warning',
+                  date: rec.nextDueDate,
+                  linkTab: 'recurring',
+                  read: readNotifications.includes(`notif-rec-upcoming-${rec.id}`),
+                });
+              }
+            }
+          });
+
+          return notifs;
+        }, [lendings, recurring, readNotifications]);
+
+        return (
+          <FinancialContext.Provider
+            value={{
+              accounts,
+              categories,
+              expenses,
+              incomes,
+              lendings,
+              borrowings,
+              recurring,
+              notifications,
+              isDataLoading,
+              syncStatus,
+              syncError,
+              addExpense,
+              updateExpense,
+              deleteExpense,
+              addIncome,
+              updateIncome,
+              deleteIncome,
+              addLending,
+              updateLending,
+              deleteLending,
+              addRecovery,
+              deleteRecovery,
+              addBorrowing,
+              updateBorrowing,
+              deleteBorrowing,
+              addRepayment,
+              deleteRepayment,
+              addRecurring,
+              updateRecurring,
+              deleteRecurring,
+              markRecurringPaid,
+              addCategory,
+              updateCategory,
+              deleteCategory,
+              addAccount,
+              updateAccount,
+              deleteAccount,
+              resetAllData,
+              clearAllData,
+              importUserData,
+              markNotificationRead,
+              clearNotifications,
+              summary,
+            }}
+          >
+            {children}
+          </FinancialContext.Provider>
+        );
+      };
+
+      export const useFinancial = () => {
+        const context = useContext(FinancialContext);
+        if (!context) {
+          throw new Error('useFinancial must be used within a FinancialProvider');
         }
-        return item;
-      })
-    );
-  };
-
-  // Recurring Handlers
-  const addRecurring = (recurringData: Omit<RecurringPayment, 'id'>) => {
-    const newRec: RecurringPayment = {
-      ...recurringData,
-      id: generateId('REC-PAY'),
-    };
-    setRecurring((prev) => [newRec, ...prev]);
-  };
-
-  const updateRecurring = (id: string, updated: Partial<RecurringPayment>) => {
-    setRecurring((prev) =>
-      prev.map((item) => (item.id === id ? { ...item, ...updated } : item))
-    );
-  };
-
-  const deleteRecurring = (id: string) => {
-    setRecurring((prev) => prev.filter((item) => item.id !== id));
-  };
-
-  const markRecurringPaid = (id: string, paymentDate?: string) => {
-    const item = recurring.find((r) => r.id === id);
-    if (!item) return;
-
-    const actualDate = paymentDate || parseDateToISO();
-
-    // 1. Log an expense automatically
-    addExpense({
-      title: `${item.title} (Auto Payment)`,
-      date: actualDate,
-      category: item.category,
-      amount: item.amount,
-      paymentMode: 'Net Banking',
-      paidFromAccount: item.linkedAccount,
-      description: `Recurring payment for ${item.title}`,
-      tags: ['recurring', item.type.toLowerCase()],
-    });
-
-    // 2. Advance nextDueDate based on frequency
-    const currentDate = new Date(item.nextDueDate);
-    const nextDate = new Date(currentDate);
-
-    switch (item.frequency) {
-      case 'Monthly':
-        nextDate.setMonth(nextDate.getMonth() + 1);
-        break;
-      case 'Quarterly':
-        nextDate.setMonth(nextDate.getMonth() + 3);
-        break;
-      case 'Half-Yearly':
-        nextDate.setMonth(nextDate.getMonth() + 6);
-        break;
-      case 'Yearly':
-        nextDate.setFullYear(nextDate.getFullYear() + 1);
-        break;
-    }
-
-    const newNextDue = parseDateToISO(nextDate);
-    const newPaidCount = item.paidInstallments + 1;
-    const isCompleted = item.totalInstallments ? newPaidCount >= item.totalInstallments : false;
-
-    updateRecurring(id, {
-      nextDueDate: newNextDue,
-      paidInstallments: newPaidCount,
-      status: isCompleted ? 'Completed' : 'Active',
-    });
-  };
-
-  // Categories & Accounts
-  const addCategory = (cat: Omit<Category, 'id'>) => {
-    setCategories((prev) => [...prev, { ...cat, id: generateId('CAT') }]);
-  };
-
-  const updateCategory = (id: string, cat: Partial<Category>) => {
-    setCategories((prev) =>
-      prev.map((c) => (c.id === id ? { ...c, ...cat } : c))
-    );
-  };
-
-  const deleteCategory = (id: string) => {
-    setCategories((prev) => prev.filter((c) => c.id !== id));
-  };
-
-  const addAccount = (acc: Omit<Account, 'id'>) => {
-    setAccounts((prev) => [...prev, { ...acc, id: generateId('ACC') }]);
-  };
-
-  const updateAccount = (id: string, acc: Partial<Account>) => {
-    setAccounts((prev) =>
-      prev.map((a) => (a.id === id ? { ...a, ...acc } : a))
-    );
-  };
-
-  const deleteAccount = (id: string) => {
-    setAccounts((prev) => prev.filter((a) => a.id !== id));
-  };
-
-  const resetAllData = () => {
-    localStorage.clear();
-    setAccounts(initialAccounts);
-    setCategories(initialCategories);
-    setExpenses(initialExpenses);
-    setIncomes(initialIncomes);
-    setLendings(initialLendings);
-    setBorrowings(initialBorrowings);
-    setRecurring(initialRecurring);
-    setReadNotifications([]);
-  };
-
-  const markNotificationRead = (id: string) => {
-    setReadNotifications((prev) => (prev.includes(id) ? prev : [...prev, id]));
-  };
-
-  const clearNotifications = () => {
-    const allIds = notifications.map((n) => n.id);
-    setReadNotifications(allIds);
-  };
-
-  // Dynamic Summaries
-  const summary = useMemo(() => {
-    const totalIncome = incomes.reduce((acc, curr) => acc + curr.amount, 0);
-    const totalExpenses = expenses.reduce((acc, curr) => acc + curr.amount, 0);
-
-    const availableBalance = accounts.reduce((acc, curr) => acc + curr.balance, 0);
-
-    const totalMoneyGiven = lendings.reduce((acc, curr) => acc + curr.amountGiven, 0);
-    const totalMoneyReceivedBack = lendings.reduce(
-      (acc, curr) => acc + curr.recoveries.reduce((sum, r) => sum + r.amountReceived, 0),
-      0
-    );
-    const pendingReceivables = totalMoneyGiven - totalMoneyReceivedBack;
-
-    const totalMoneyBorrowed = borrowings.reduce((acc, curr) => acc + curr.amountBorrowed, 0);
-    const totalMoneyRepaid = borrowings.reduce(
-      (acc, curr) => acc + curr.repayments.reduce((sum, r) => sum + r.amountPaid, 0),
-      0
-    );
-    const pendingPayables = totalMoneyBorrowed - totalMoneyRepaid;
-
-    // Upcoming payments total for next 30 days
-    const upcomingPaymentsTotal = recurring
-      .filter((r) => r.status === 'Active')
-      .reduce((acc, curr) => acc + curr.amount, 0);
-
-    const netCashFlow = totalIncome - totalExpenses;
-    const savingsRate = totalIncome > 0 ? ((totalIncome - totalExpenses) / totalIncome) * 100 : 0;
-
-    return {
-      totalIncome,
-      totalExpenses,
-      availableBalance,
-      totalMoneyGiven,
-      totalMoneyReceivedBack,
-      totalMoneyBorrowed,
-      totalMoneyRepaid,
-      pendingReceivables,
-      pendingPayables,
-      upcomingPaymentsTotal,
-      netCashFlow,
-      savingsRate,
-    };
-  }, [incomes, expenses, accounts, lendings, borrowings, recurring]);
-
-  // Notifications calculation
-  const notifications = useMemo(() => {
-    const notifs: AppNotification[] = [];
-
-    // Check overdue and upcoming lending recoveries
-    lendings.forEach((len) => {
-      const received = len.recoveries.reduce((s, r) => s + r.amountReceived, 0);
-      const remaining = len.amountGiven - received;
-      if (remaining > 0 && len.status !== 'Cancelled') {
-        const { days, isOverdue } = getDaysDiff(len.expectedReturnDate);
-        if (isOverdue) {
-          notifs.push({
-            id: `notif-len-overdue-${len.id}`,
-            title: `Overdue Loan: ${len.personName}`,
-            message: `Payment of ₹${remaining.toLocaleString('en-IN')} was due on ${len.expectedReturnDate} (${days} days overdue).`,
-            type: 'danger',
-            date: len.expectedReturnDate,
-            linkTab: 'lending',
-            read: readNotifications.includes(`notif-len-overdue-${len.id}`),
-          });
-        } else if (days <= 7) {
-          notifs.push({
-            id: `notif-len-upcoming-${len.id}`,
-            title: `Upcoming Recovery: ${len.personName}`,
-            message: `₹${remaining.toLocaleString('en-IN')} expected return in ${days === 0 ? 'today' : `${days} days`}.`,
-            type: 'warning',
-            date: len.expectedReturnDate,
-            linkTab: 'lending',
-            read: readNotifications.includes(`notif-len-upcoming-${len.id}`),
-          });
-        }
-      }
-    });
-
-    // Check upcoming recurring payments
-    recurring.forEach((rec) => {
-      if (rec.status === 'Active') {
-        const { days, isOverdue } = getDaysDiff(rec.nextDueDate);
-        if (isOverdue) {
-          notifs.push({
-            id: `notif-rec-overdue-${rec.id}`,
-            title: `Overdue Payment: ${rec.title}`,
-            message: `Amount ₹${rec.amount.toLocaleString('en-IN')} was due on ${rec.nextDueDate}.`,
-            type: 'danger',
-            date: rec.nextDueDate,
-            linkTab: 'recurring',
-            read: readNotifications.includes(`notif-rec-overdue-${rec.id}`),
-          });
-        } else if (days <= 5) {
-          notifs.push({
-            id: `notif-rec-upcoming-${rec.id}`,
-            title: `Due Soon: ${rec.title}`,
-            message: `Amount ₹${rec.amount.toLocaleString('en-IN')} due in ${days === 0 ? 'today' : `${days} days`}.`,
-            type: 'warning',
-            date: rec.nextDueDate,
-            linkTab: 'recurring',
-            read: readNotifications.includes(`notif-rec-upcoming-${rec.id}`),
-          });
-        }
-      }
-    });
-
-    // Sort by type priority
-    return notifs;
-  }, [lendings, recurring, readNotifications]);
-
-  return (
-    <FinancialContext.Provider
-      value={{
-        accounts,
-        categories,
-        expenses,
-        incomes,
-        lendings,
-        borrowings,
-        recurring,
-        notifications,
-        addExpense,
-        updateExpense,
-        deleteExpense,
-        addIncome,
-        updateIncome,
-        deleteIncome,
-        addLending,
-        updateLending,
-        deleteLending,
-        addRecovery,
-        deleteRecovery,
-        addBorrowing,
-        updateBorrowing,
-        deleteBorrowing,
-        addRepayment,
-        deleteRepayment,
-        addRecurring,
-        updateRecurring,
-        deleteRecurring,
-        markRecurringPaid,
-        addCategory,
-        updateCategory,
-        deleteCategory,
-        addAccount,
-        updateAccount,
-        deleteAccount,
-        resetAllData,
-        markNotificationRead,
-        clearNotifications,
-        summary,
-      }}
-    >
-      {children}
-    </FinancialContext.Provider>
-  );
-};
-
-export const useFinancial = () => {
-  const context = useContext(FinancialContext);
-  if (!context) {
-    throw new Error('useFinancial must be used within a FinancialProvider');
-  }
-  return context;
-};
+        return context;
+      };

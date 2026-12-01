@@ -8,10 +8,12 @@ import {
   CalendarClock,
   BarChart3,
   Sliders,
-  Wallet,
   X,
   CreditCard,
+  LogOut,
 } from 'lucide-react';
+import logoImg from '../../assets/rupeetrack-logo.png';
+import { useAuth } from '../../context/AuthContext';
 import { useFinancial } from '../../context/FinancialContext';
 
 interface SidebarProps {
@@ -21,13 +23,28 @@ interface SidebarProps {
   setIsOpen: (open: boolean) => void;
 }
 
+function getInitials(name?: string | null, email?: string | null): string {
+  const source = (name || email || 'U').trim();
+  const parts = source.split(/\s+/);
+  if (parts.length >= 2) {
+    return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
+  }
+  return source.slice(0, 2).toUpperCase();
+}
+
 export const Sidebar: React.FC<SidebarProps> = ({
   activeTab,
   setActiveTab,
   isOpen,
   setIsOpen,
 }) => {
+  const { user, userProfile, logout } = useAuth();
   const { lendings, borrowings, recurring } = useFinancial();
+
+  const displayName =
+    userProfile?.displayName || user?.displayName || user?.email?.split('@')[0] || 'User';
+  const email = userProfile?.email || user?.email || '';
+  const initials = getInitials(displayName, email);
 
   // Badges calculation
   const pendingLendingsCount = lendings.filter(
@@ -66,7 +83,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       badgeColor: 'bg-blue-100 text-blue-700',
     },
     { id: 'reports', label: 'Reports & Health', icon: BarChart3 },
-    { id: 'settings', label: 'Accounts & Categories', icon: Sliders },
+    { id: 'settings', label: 'Accounts & Database', icon: Sliders },
   ];
 
   const handleSelectTab = (id: string) => {
@@ -95,9 +112,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
         {/* Brand Header */}
         <div className="h-16 flex items-center justify-between px-5 border-b border-slate-800">
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-blue-600 flex items-center justify-center text-white shadow-md shadow-blue-500/20">
-              <Wallet className="w-5 h-5" />
-            </div>
+            <img
+              src={logoImg}
+              alt="RupeeTrack Logo"
+              className="w-10 h-10 rounded-xl object-cover shadow-md shadow-blue-500/20 ring-1 ring-white/10"
+            />
             <div>
               <h1 className="text-base font-bold text-white tracking-tight">RupeeTrack</h1>
               <p className="text-[11px] text-blue-400 font-medium">Personal Finance System</p>
@@ -160,13 +179,23 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
         {/* Profile Card Footer */}
         <div className="p-3 border-t border-slate-800 flex items-center gap-3 bg-slate-900/60">
-          <div className="w-9 h-9 rounded-full bg-gradient-to-tr from-blue-600 to-indigo-500 flex items-center justify-center text-white text-xs font-bold ring-2 ring-blue-500/30">
-            AS
+          <div className="w-9 h-9 rounded-full bg-gradient-to-tr from-blue-600 to-indigo-500 flex items-center justify-center text-white text-xs font-bold ring-2 ring-blue-500/30 shrink-0">
+            {initials}
           </div>
           <div className="flex-1 min-w-0">
-            <p className="text-xs font-semibold text-white truncate">Aditya Sharma</p>
-            <p className="text-[11px] text-emerald-400 font-medium">Personal Finance Pro</p>
+            <p className="text-xs font-semibold text-white truncate">{displayName}</p>
+            <p className="text-[11px] text-emerald-400 font-medium truncate">
+              {email || 'Firebase Cloud Sync'}
+            </p>
           </div>
+          <button
+            onClick={() => void logout()}
+            title="Sign Out"
+            aria-label="Sign Out"
+            className="p-1.5 text-slate-400 hover:text-red-400 hover:bg-slate-800 rounded-lg transition-colors cursor-pointer shrink-0"
+          >
+            <LogOut className="w-4 h-4" />
+          </button>
         </div>
       </aside>
     </>

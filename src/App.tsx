@@ -1,5 +1,8 @@
 import React, { useState } from 'react';
-import { FinancialProvider } from './context/FinancialContext';
+import { Loader2, AlertTriangle } from 'lucide-react';
+import { AuthProvider, useAuth } from './context/AuthContext';
+import { FinancialProvider, useFinancial } from './context/FinancialContext';
+import { AuthView } from './components/auth/AuthView';
 import { Sidebar } from './components/layout/Sidebar';
 import { TopNavbar } from './components/layout/TopNavbar';
 import { DashboardView } from './components/dashboard/DashboardView';
@@ -14,6 +17,7 @@ import { QuickAddModal } from './components/common/QuickAddModal';
 import { RecoveryModal } from './components/lending/RecoveryModal';
 
 export const MainApp: React.FC = () => {
+  const { isDataLoading, syncError } = useFinancial();
   const [activeTab, setActiveTab] = useState<string>('dashboard');
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
   const [isQuickAddOpen, setIsQuickAddOpen] = useState(false);
@@ -44,27 +48,51 @@ export const MainApp: React.FC = () => {
 
         {/* View Content */}
         <main className="flex-1 p-4 md:p-6 lg:p-8 max-w-7xl w-full mx-auto">
-          {activeTab === 'dashboard' && (
-            <DashboardView
-              onNavigateTab={(tab) => setActiveTab(tab)}
-              onOpenQuickAdd={() => setIsQuickAddOpen(true)}
-              onOpenRecoveryModal={handleOpenRecoveryModal}
-            />
+          {syncError && (
+            <div className="mb-4 p-3.5 rounded-xl bg-red-50 border border-red-200 flex items-start gap-2.5 text-xs text-red-700">
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-red-600" />
+              <div>
+                <p className="font-semibold">Firebase Sync Error</p>
+                <p className="mt-0.5">{syncError}</p>
+              </div>
+            </div>
           )}
 
-          {activeTab === 'expenses' && <ExpensesView />}
+          {isDataLoading ? (
+            <div className="flex flex-col items-center justify-center py-24 text-center">
+              <Loader2 className="w-8 h-8 text-blue-600 animate-spin mb-3" />
+              <p className="text-sm font-semibold text-slate-700">
+                Loading your Firebase financial database...
+              </p>
+              <p className="text-xs text-slate-400 mt-1">
+                Syncing accounts, transactions, loans, and recurring EMIs
+              </p>
+            </div>
+          ) : (
+            <>
+              {activeTab === 'dashboard' && (
+                <DashboardView
+                  onNavigateTab={(tab) => setActiveTab(tab)}
+                  onOpenQuickAdd={() => setIsQuickAddOpen(true)}
+                  onOpenRecoveryModal={handleOpenRecoveryModal}
+                />
+              )}
 
-          {activeTab === 'income' && <IncomeView />}
+              {activeTab === 'expenses' && <ExpensesView />}
 
-          {activeTab === 'lending' && <LendingView />}
+              {activeTab === 'income' && <IncomeView />}
 
-          {activeTab === 'borrowing' && <BorrowingView />}
+              {activeTab === 'lending' && <LendingView />}
 
-          {activeTab === 'recurring' && <RecurringView />}
+              {activeTab === 'borrowing' && <BorrowingView />}
 
-          {activeTab === 'reports' && <ReportsView />}
+              {activeTab === 'recurring' && <RecurringView />}
 
-          {activeTab === 'settings' && <SettingsView />}
+              {activeTab === 'reports' && <ReportsView />}
+
+              {activeTab === 'settings' && <SettingsView />}
+            </>
+          )}
         </main>
       </div>
 
@@ -84,10 +112,34 @@ export const MainApp: React.FC = () => {
   );
 };
 
-export default function App() {
+  const AuthGate: React.FC = () => {
+    const { user, authLoading, isFirebaseConfigured } = useAuth();
+
+    if (authLoading) {
+      return (
+        <div className="min-h-screen bg-slate-950 flex flex-col items-center justify-center text-white p-6">
+          <Loader2 className="w-9 h-9 text-blue-500 animate-spin mb-3" />
+          <p className="text-sm font-semibold">Connecting to RupeeTrack Cloud...</p>
+          <p className="text-xs text-slate-400 mt-1">Verifying your Firebase session</p>
+        </div>
+      );
+    }
+
+    if (!isFirebaseConfigured || !user) {
+      return <AuthView />;
+    }
+
+    return (
+        <FinancialProvider key={user.uid}>
+          <MainApp />
+        </FinancialProvider>
+        );
+};
+
+        export default function App() {
   return (
-    <FinancialProvider>
-      <MainApp />
-    </FinancialProvider>
-  );
+        <AuthProvider>
+          <AuthGate />
+        </AuthProvider>
+        );
 }

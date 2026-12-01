@@ -1,6 +1,5 @@
 import React, { useState } from 'react';
 import {
-  Wallet,
   Plus,
   Trash2,
   Edit2,
@@ -8,9 +7,15 @@ import {
   Upload,
   RotateCcw,
   Layers,
-  Check,
-  ShieldAlert,
+  Cloud,
+  UserCheck,
+  Database,
+  Eraser,
+  CheckCircle2,
+  AlertCircle,
+  Loader2,
 } from 'lucide-react';
+import { useAuth } from '../../context/AuthContext';
 import { useFinancial } from '../../context/FinancialContext';
 import type { Account, AccountType } from '../../types';
 import { formatINR } from '../../utils/formatters';
@@ -18,6 +23,7 @@ import { ConfirmDialog } from '../common/ConfirmDialog';
 import { CategoryModal } from '../expenses/CategoryModal';
 
 export const SettingsView: React.FC = () => {
+  const { user, userProfile, updateDisplayName } = useAuth();
   const {
     accounts,
     categories,
@@ -26,11 +32,26 @@ export const SettingsView: React.FC = () => {
     lendings,
     borrowings,
     recurring,
+    syncStatus,
     addAccount,
     updateAccount,
     deleteAccount,
     resetAllData,
+    clearAllData,
+    importUserData,
   } = useFinancial();
+
+  // Profile State
+  const [draftProfileName, setDraftProfileName] = useState<string | null>(null);
+  const profileName =
+    draftProfileName ?? userProfile?.displayName ?? user?.displayName ?? '';
+  const [isSavingProfile, setIsSavingProfile] = useState(false);
+
+  // Status feedback banner for DB / Profile operations
+  const [statusBanner, setStatusBanner] = useState<{
+    type: 'success' | 'error';
+    message: string;
+  } | null>(null);
 
   // Category Modal State
   const [isCategoryModalOpen, setIsCategoryModalOpen] = useState(false);
@@ -46,7 +67,28 @@ export const SettingsView: React.FC = () => {
 
   // Confirmation
   const [isResetConfirmOpen, setIsResetConfirmOpen] = useState(false);
+  const [isClearConfirmOpen, setIsClearConfirmOpen] = useState(false);
+  const [isDbActionRunning, setIsDbActionRunning] = useState(false);
   const [deleteAccId, setDeleteAccId] = useState<string | null>(null);
+
+  const handleSaveProfile = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!profileName.trim()) return;
+    setIsSavingProfile(true);
+    setStatusBanner(null);
+    try {
+      await updateDisplayName(profileName);
+      setDraftProfileName(null);
+      setStatusBanner({ type: 'success', message: 'Profile name updated in Firebase.' });
+    } catch (err) {
+      setStatusBanner({
+        type: 'error',
+        message: err instanceof Error ? err.message : 'Failed to update profile.',
+      });
+    } finally {
+      setIsSavingProfile(false);
+    }
+  };
 
   const handleOpenAccountModal = (acc?: Account) => {
     if (acc) {
@@ -104,53 +146,218 @@ export const SettingsView: React.FC = () => {
       borrowings,
       recurring,
       exportDate: new Date().toISOString(),
+      userEmail: user?.email || undefined,
       app: 'Personal Expense & Financial Management System',
     };
 
-    const dataStr = 'data:text/json;charset=utf-8,' + encodeURIComponent(JSON.stringify(backupData, null, 2));
+    const dataStr =
+      'data:text/json;charset=utf-8,' + encodeURIComponent(JSON.stringify(backupData, null, 2));
     const downloadAnchor = document.createElement('a');
     downloadAnchor.setAttribute('href', dataStr);
-    downloadAnchor.setAttribute('download', `Finance_Backup_${new Date().toISOString().split('T')[0]}.json`);
+    downloadAnchor.setAttribute(
+      'download',
+      `Finance_Backup_${new Date().toISOString().split('T')[0]}.json`
+    );
     document.body.appendChild(downloadAnchor);
     downloadAnchor.click();
     downloadAnchor.remove();
   };
 
-  // JSON Restore
+  // JSON Restore directly into Firebase Firestore
   const handleImportJSON = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
 
     const reader = new FileReader();
-    reader.onload = (event) => {
+    reader.onload = async (event) => {
       try {
         const json = JSON.parse(event.target?.result as string);
-        if (json.accounts && json.expenses) {
-          localStorage.setItem('FINANCE_APP_ACCOUNTS', JSON.stringify(json.accounts));
-          localStorage.setItem('FINANCE_APP_CATEGORIES', JSON.stringify(json.categories));
-          localStorage.setItem('FINANCE_APP_EXPENSES', JSON.stringify(json.expenses));
-          localStorage.setItem('FINANCE_APP_INCOMES', JSON.stringify(json.incomes));
-          localStorage.setItem('FINANCE_APP_LENDINGS', JSON.stringify(json.lendings));
-          localStorage.setItem('FINANCE_APP_BORROWINGS', JSON.stringify(json.borrowings));
-          localStorage.setItem('FINANCE_APP_RECURRING', JSON.stringify(json.recurring));
-          window.location.reload();
+        if (Array.isArray(json.accounts) && Array.isArray(json.expenses)) {
+          setIsDbActionRunning(true);
+          setStatusBanner(null);
+          await importUserData({
+            accounts: json.accounts || [],
+            categories: json.categories || categories,
+            expenses: json.expenses || [],
+            incomes: json.incomes || [],
+            lendings: json.lendings || [],
+            borrowings: json.borrowings || [],
+            recurring: json.recurring || [],
+          });
+          setStatusBanner({
+            type: 'success',
+            message: 'Backup imported and synced to your Firebase cloud database.',
+          });
         } else {
-          alert('Invalid backup JSON file.');
+          setStatusBanner({ type: 'error', message: 'Invalid backup JSON file format.' });
         }
       } catch (err) {
-        alert('Failed to parse backup JSON.');
+        setStatusBanner({
+          type: 'error',
+          message: err instanceof Error ? err.message : 'Failed to import JSON backup.',
+        });
+      } finally {
+        setIsDbActionRunning(false);
+        e.target.value = '';
       }
     };
     reader.readAsText(file);
   };
 
+  const handleResetToSample = async () => {
+    setIsDbActionRunning(true);
+    setStatusBanner(null);
+    try {
+      await resetAllData();
+      setStatusBanner({
+        type: 'success',
+        message: 'Sample demo data loaded into your Firebase database.',
+      });
+    } catch (err) {
+      setStatusBanner({
+        type: 'error',
+        message: err instanceof Error ? err.message : 'Failed to reset database.',
+      });
+    } finally {
+      setIsDbActionRunning(false);
+      setIsResetConfirmOpen(false);
+    }
+  };
+
+  const handleClearData = async () => {
+    setIsDbActionRunning(true);
+    setStatusBanner(null);
+    try {
+      await clearAllData();
+      setStatusBanner({
+        type: 'success',
+        message: 'All transactions cleared. Starter accounts and categories preserved.',
+      });
+    } catch (err) {
+      setStatusBanner({
+        type: 'error',
+        message: err instanceof Error ? err.message : 'Failed to clear database.',
+      });
+    } finally {
+      setIsDbActionRunning(false);
+      setIsClearConfirmOpen(false);
+    }
+  };
+
+  const totalRecords =
+    accounts.length +
+    categories.length +
+    expenses.length +
+    incomes.length +
+    lendings.length +
+    borrowings.length +
+    recurring.length;
+
   return (
     <div className="space-y-6 animate-in fade-in duration-150">
       <div>
-        <h2 className="text-xl font-bold text-slate-800">Accounts &amp; System Settings</h2>
+        <h2 className="text-xl font-bold text-slate-800">
+          Account, Firebase Database &amp; Settings
+        </h2>
         <p className="text-xs text-slate-500 mt-0.5">
-          Configure financial accounts, categories, data backups, and default currency rules
+          Manage your user profile, bank accounts, categories, and Firebase Cloud Firestore
+          database
         </p>
+      </div>
+
+      {statusBanner && (
+        <div
+          className={`p-3.5 rounded-xl border flex items-center gap-2.5 text-xs font-medium ${statusBanner.type === 'success'
+            ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+            : 'bg-red-50 border-red-200 text-red-800'
+            }`}
+        >
+          {statusBanner.type === 'success' ? (
+            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+          ) : (
+            <AlertCircle className="w-4 h-4 text-red-600 shrink-0" />
+          )}
+          <span>{statusBanner.message}</span>
+        </div>
+      )}
+
+      {/* User Profile & Firebase Status */}
+      <div className="bg-white p-5 rounded-xl border border-slate-200/80 shadow-xs space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <div className="p-2 rounded-lg bg-blue-50 text-blue-600">
+              <UserCheck className="w-4 h-4" />
+            </div>
+            <div>
+              <h3 className="text-sm font-bold text-slate-800">User Profile &amp; Cloud Session</h3>
+              <p className="text-xs text-slate-400">
+                Data is isolated under your private Firebase User ID
+              </p>
+            </div>
+          </div>
+
+          <span
+            className={`inline-flex items-center gap-1.5 text-[11px] font-semibold px-2.5 py-1 rounded-full ${syncStatus === 'error'
+              ? 'bg-red-100 text-red-700'
+              : syncStatus === 'syncing'
+                ? 'bg-blue-100 text-blue-700'
+                : 'bg-emerald-100 text-emerald-700'
+              }`}
+          >
+            <Cloud className="w-3.5 h-3.5" />
+            {syncStatus === 'syncing'
+              ? 'Syncing with Firestore...'
+              : syncStatus === 'error'
+                ? 'Sync Error'
+                : 'Connected to Firebase Firestore'}
+          </span>
+        </div>
+
+        <form onSubmit={handleSaveProfile} className="grid grid-cols-1 md:grid-cols-3 gap-3 pt-1">
+          <div>
+            <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+              Display Name
+            </label>
+            <input
+              type="text"
+              required
+              value={profileName}
+              onChange={(e) => setDraftProfileName(e.target.value)}
+              className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg focus:outline-none focus:border-blue-600"
+            />
+          </div>
+          <div>
+            <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+              Registered Email
+            </label>
+            <input
+              type="email"
+              disabled
+              value={user?.email || ''}
+              className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg bg-slate-50 text-slate-500"
+            />
+          </div>
+          <div className="flex items-end gap-2">
+            <div className="flex-1 min-w-0">
+              <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                Firebase UID
+              </label>
+              <input
+                type="text"
+                disabled
+                value={user?.uid || ''}
+                className="w-full px-3 py-2 text-[11px] font-mono border border-slate-200 rounded-lg bg-slate-50 text-slate-500"
+              />
+            </div>
+            <button
+              type="submit"
+              disabled={isSavingProfile}
+              className="px-4 py-2 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors cursor-pointer disabled:opacity-60 shrink-0"
+            >
+              {isSavingProfile ? 'Saving...' : 'Update Name'}
+            </button>
+          </div>
+        </form>
       </div>
 
       {/* Accounts & Wallets Management */}
@@ -236,56 +443,128 @@ export const SettingsView: React.FC = () => {
         </button>
       </div>
 
-      {/* Data Management: Backup, Restore, Reset */}
+      {/* Firebase Database Management: Stats, Backup, Restore, Clear, Reset */}
       <div className="bg-white p-5 rounded-xl border border-slate-200/80 shadow-xs space-y-4">
-        <div>
-          <h3 className="text-sm font-bold text-slate-800">Data Management &amp; Persistence</h3>
-          <p className="text-xs text-slate-400">
-            All data is saved locally on your browser. Export JSON backups or restore anytime.
-          </p>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <div className="p-2 rounded-lg bg-indigo-50 text-indigo-600">
+              <Database className="w-4 h-4" />
+            </div>
+            <div>
+              <h3 className="text-sm font-bold text-slate-800">
+                Firebase Cloud Database Management
+              </h3>
+              <p className="text-xs text-slate-400">
+                Real-time per-user collections stored at{' '}
+                <code className="px-1 py-0.5 bg-slate-100 rounded text-[11px]">
+                  users/{user?.uid?.slice(0, 8)}…/
+                </code>{' '}
+                ({totalRecords} total documents)
+              </p>
+            </div>
+          </div>
+
+          {isDbActionRunning && (
+            <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-blue-600">
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              Updating Firestore...
+            </span>
+          )}
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 pt-2">
+        {/* Collection Record Counts */}
+        <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2.5">
+          {[
+            { label: 'Accounts', count: accounts.length },
+            { label: 'Categories', count: categories.length },
+            { label: 'Expenses', count: expenses.length },
+            { label: 'Incomes', count: incomes.length },
+            { label: 'Lendings', count: lendings.length },
+            { label: 'Borrowings', count: borrowings.length },
+            { label: 'Recurring', count: recurring.length },
+          ].map((col) => (
+            <div
+              key={col.label}
+              className="p-2.5 rounded-lg bg-slate-50 border border-slate-200/80 text-center"
+            >
+              <p className="text-base font-bold text-slate-900">{col.count}</p>
+              <p className="text-[11px] text-slate-500 font-medium">{col.label}</p>
+            </div>
+          ))}
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 pt-2">
           {/* Backup */}
-          <div className="p-4 rounded-xl border border-slate-200 bg-slate-50 space-y-2">
-            <h4 className="text-xs font-bold text-slate-800">Export Backup (JSON)</h4>
-            <p className="text-[11px] text-slate-500">
-              Download your complete financial database as a JSON file.
-            </p>
+          <div className="p-4 rounded-xl border border-slate-200 bg-slate-50 space-y-2 flex flex-col justify-between">
+            <div>
+              <h4 className="text-xs font-bold text-slate-800">Export Backup (JSON)</h4>
+              <p className="text-[11px] text-slate-500 mt-1">
+                Download your Firebase financial database as a portable JSON file.
+              </p>
+            </div>
             <button
               onClick={handleExportJSON}
               className="w-full flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-100 cursor-pointer shadow-2xs"
             >
               <Download className="w-3.5 h-3.5 text-blue-600" />
-              <span>Download JSON Backup</span>
+              <span>Download JSON</span>
             </button>
           </div>
 
           {/* Restore */}
-          <div className="p-4 rounded-xl border border-slate-200 bg-slate-50 space-y-2">
-            <h4 className="text-xs font-bold text-slate-800">Import / Restore</h4>
-            <p className="text-[11px] text-slate-500">
-              Restore previously saved transactions from a JSON file.
-            </p>
+          <div className="p-4 rounded-xl border border-slate-200 bg-slate-50 space-y-2 flex flex-col justify-between">
+            <div>
+              <h4 className="text-xs font-bold text-slate-800">Import to Firebase</h4>
+              <p className="text-[11px] text-slate-500 mt-1">
+                Restore a JSON backup directly into your cloud Firestore collections.
+              </p>
+            </div>
             <label className="w-full flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-100 cursor-pointer shadow-2xs">
               <Upload className="w-3.5 h-3.5 text-emerald-600" />
               <span>Restore from JSON</span>
-              <input type="file" accept=".json" onChange={handleImportJSON} className="hidden" />
+              <input
+                type="file"
+                accept=".json"
+                disabled={isDbActionRunning}
+                onChange={handleImportJSON}
+                className="hidden"
+              />
             </label>
           </div>
 
-          {/* Reset */}
-          <div className="p-4 rounded-xl border border-red-200 bg-red-50/50 space-y-2">
-            <h4 className="text-xs font-bold text-red-800">Reset to Sample Data</h4>
-            <p className="text-[11px] text-red-700/80">
-              Reload default realistic seed transactions, loans &amp; recurring commitments.
-            </p>
+          {/* Load Sample Data */}
+          <div className="p-4 rounded-xl border border-amber-200 bg-amber-50/50 space-y-2 flex flex-col justify-between">
+            <div>
+              <h4 className="text-xs font-bold text-amber-900">Load Sample Demo Data</h4>
+              <p className="text-[11px] text-amber-800/80 mt-1">
+                Replace your cloud database with realistic sample transactions &amp; loans.
+              </p>
+            </div>
             <button
               onClick={() => setIsResetConfirmOpen(true)}
-              className="w-full flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold text-white bg-red-600 hover:bg-red-700 rounded-lg cursor-pointer shadow-xs"
+              disabled={isDbActionRunning}
+              className="w-full flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold text-white bg-amber-600 hover:bg-amber-700 rounded-lg cursor-pointer shadow-xs disabled:opacity-60"
             >
               <RotateCcw className="w-3.5 h-3.5" />
-              <span>Reset All Data</span>
+              <span>Load Sample Data</span>
+            </button>
+          </div>
+
+          {/* Clear All Transactions */}
+          <div className="p-4 rounded-xl border border-red-200 bg-red-50/50 space-y-2 flex flex-col justify-between">
+            <div>
+              <h4 className="text-xs font-bold text-red-800">Clear Cloud Data</h4>
+              <p className="text-[11px] text-red-700/80 mt-1">
+                Delete all transactions and reset to clean ₹0 starter accounts.
+              </p>
+            </div>
+            <button
+              onClick={() => setIsClearConfirmOpen(true)}
+              disabled={isDbActionRunning}
+              className="w-full flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold text-white bg-red-600 hover:bg-red-700 rounded-lg cursor-pointer shadow-xs disabled:opacity-60"
+            >
+              <Eraser className="w-3.5 h-3.5" />
+              <span>Clear All Data</span>
             </button>
           </div>
         </div>
@@ -396,19 +675,32 @@ export const SettingsView: React.FC = () => {
         onCancel={() => setDeleteAccId(null)}
       />
 
-      {/* Confirm Reset Data */}
+      {/* Confirm Reset Data to Sample */}
       <ConfirmDialog
         isOpen={isResetConfirmOpen}
-        title="Reset All Data to Defaults"
-        message="This will reset all your expenses, incomes, loans, borrowings, and recurring obligations back to the initial sample seed data. This cannot be undone."
-        confirmText="Reset Everything"
+        title="Load Sample Demo Data"
+        message="This will replace your Firebase database records with the initial sample seed data (accounts, expenses, incomes, loans, borrowings, and recurring commitments). This cannot be undone."
+        confirmText="Load Sample Data"
         cancelText="Cancel"
         isDanger={true}
         onConfirm={() => {
-          resetAllData();
-          setIsResetConfirmOpen(false);
+          void handleResetToSample();
         }}
         onCancel={() => setIsResetConfirmOpen(false)}
+      />
+
+      {/* Confirm Clear All Data */}
+      <ConfirmDialog
+        isOpen={isClearConfirmOpen}
+        title="Clear All Cloud Transactions"
+        message="This will permanently delete all your expenses, incomes, lendings, borrowings, and recurring payments from Firebase and reset to clean ₹0 starter accounts."
+        confirmText="Yes, Clear Everything"
+        cancelText="Cancel"
+        isDanger={true}
+        onConfirm={() => {
+          void handleClearData();
+        }}
+        onCancel={() => setIsClearConfirmOpen(false)}
       />
     </div>
   );

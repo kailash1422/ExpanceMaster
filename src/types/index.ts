@@ -160,3 +160,16 @@ export interface AppNotification {
   linkTab?: string;
   read: boolean;
 }
+
+export interface UserProfile {
+  uid: string;
+  displayName: string;
+  email: string;
+  currency: string;
+  createdAt: string;
+  updatedAt?: string;
+  initialized?: boolean;
+  readNotifications?: string[];
+}
+
+export type SyncStatus = 'idle' | 'syncing' | 'synced' | 'error';

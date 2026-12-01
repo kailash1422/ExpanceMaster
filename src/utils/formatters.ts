@@ -50,7 +50,10 @@ export const getDaysDiff = (targetDateStr: string): { days: number; isOverdue: b
 };
 
 export const generateId = (prefix: string): string => {
-  const randomStr = Math.floor(1000 + Math.random() * 9000);
+  const randomStr =
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID().slice(0, 8).toUpperCase()
+      : `${Date.now().toString(36).toUpperCase()}${Math.floor(1000 + Math.random() * 9000)}`;
   const now = new Date();
   const year = now.getFullYear();
   return `${prefix}-${year}-${randomStr}`;
