@@ -13,20 +13,38 @@ import {
   ExternalLink,
 } from 'lucide-react';
 import { useFinancial } from '../../context/FinancialContext';
-import { formatINR, formatDate, getDaysDiff } from '../../utils/formatters';
+import type { DashboardDateFilter } from '../../types';
+import {
+  formatINR,
+  formatDate,
+  getCurrentMonthISO,
+  getDashboardPeriodLabel,
+  getDaysDiff,
+  isDateInDashboardPeriod,
+} from '../../utils/formatters';
 
 interface DashboardSectionsProps {
   onNavigateTab: (tab: string) => void;
   onOpenRecoveryModal: (lendingId: string) => void;
   onOpenQuickAdd: () => void;
+  dateFilter?: DashboardDateFilter;
 }
+
+const DEFAULT_ALL_TIME_FILTER: DashboardDateFilter = {
+  mode: 'all',
+  selectedMonth: getCurrentMonthISO(),
+  startDate: '',
+  endDate: '',
+};
 
 export const DashboardSections: React.FC<DashboardSectionsProps> = ({
   onNavigateTab,
   onOpenRecoveryModal,
+  dateFilter = DEFAULT_ALL_TIME_FILTER,
 }) => {
   const { expenses, incomes, lendings, borrowings, recurring, markRecurringPaid } = useFinancial();
   const [txFilter, setTxFilter] = useState<'All' | 'Expense' | 'Income' | 'Lending' | 'Borrowing'>('All');
+  const shortPeriodLabel = getDashboardPeriodLabel(dateFilter, true);
 
   // Unified Recent Transactions List
   const recentTransactions = useMemo(() => {
@@ -107,8 +125,8 @@ export const DashboardSections: React.FC<DashboardSectionsProps> = ({
     });
 
     list.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
-    return list;
-  }, [expenses, incomes, lendings, borrowings]);
+    return list.filter((tx) => isDateInDashboardPeriod(tx.date, dateFilter));
+  }, [expenses, incomes, lendings, borrowings, dateFilter]);
 
   const filteredTransactions = useMemo(() => {
     if (txFilter === 'All') return recentTransactions.slice(0, 7);
@@ -140,14 +158,17 @@ export const DashboardSections: React.FC<DashboardSectionsProps> = ({
 
   // Financial Insights Calculations
   const insights = useMemo(() => {
+    const periodExpenses = expenses.filter((e) => isDateInDashboardPeriod(e.date, dateFilter));
+    const periodIncomes = incomes.filter((i) => isDateInDashboardPeriod(i.date, dateFilter));
+
     // 1. Highest Expense Category
     const categoryTotals: { [cat: string]: number } = {};
-    expenses.forEach((e) => {
+    periodExpenses.forEach((e) => {
       categoryTotals[e.category] = (categoryTotals[e.category] || 0) + e.amount;
     });
     let topCategory = 'None';
     let topCategoryAmount = 0;
-    const totalExp = expenses.reduce((s, e) => s + e.amount, 0);
+    const totalExp = periodExpenses.reduce((s, e) => s + e.amount, 0);
 
     Object.entries(categoryTotals).forEach(([cat, amt]) => {
       if (amt > topCategoryAmount) {
@@ -158,8 +179,8 @@ export const DashboardSections: React.FC<DashboardSectionsProps> = ({
 
     const topCategoryPercent = totalExp > 0 ? Math.round((topCategoryAmount / totalExp) * 100) : 0;
 
-    // 2. Current Month Savings
-    const totalInc = incomes.reduce((s, i) => s + i.amount, 0);
+    // 2. Period Savings
+    const totalInc = periodIncomes.reduce((s, i) => s + i.amount, 0);
     const savingsAmount = totalInc - totalExp;
     const savingsRate = totalInc > 0 ? Math.round((savingsAmount / totalInc) * 100) : 0;
 
@@ -174,7 +195,7 @@ export const DashboardSections: React.FC<DashboardSectionsProps> = ({
       savingsRate,
       overdueCount,
     };
-  }, [expenses, incomes, pendingRecoveriesList]);
+  }, [expenses, incomes, pendingRecoveriesList, dateFilter]);
 
   return (
     <div className="space-y-6">
@@ -199,8 +220,14 @@ export const DashboardSections: React.FC<DashboardSectionsProps> = ({
           </div>
 
           <div className="bg-slate-800/60 p-3.5 rounded-lg border border-slate-700/60">
-            <p className="text-slate-400">Current Month's Savings</p>
-            <p className="text-base font-bold text-emerald-400 mt-1">
+            <p className="text-slate-400">
+              {dateFilter.mode === 'all' ? 'Overall Net Savings' : `${shortPeriodLabel} Savings`}
+            </p>
+            <p
+              className={`text-base font-bold mt-1 ${
+                insights.savingsAmount < 0 ? 'text-rose-400' : 'text-emerald-400'
+              }`}
+            >
               {formatINR(insights.savingsAmount)}
             </p>
             <p className="text-slate-400 mt-0.5">{insights.savingsRate}% Savings Rate</p>
@@ -236,7 +263,11 @@ export const DashboardSections: React.FC<DashboardSectionsProps> = ({
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
               <div>
                 <h3 className="text-sm font-bold text-slate-800">Recent Transactions</h3>
-                <p className="text-xs text-slate-400">Combined activity across all cash flows</p>
+                <p className="text-xs text-slate-400">
+                  {dateFilter.mode === 'all'
+                    ? 'Combined activity across all cash flows'
+                    : `Activity for ${shortPeriodLabel}`}
+                </p>
               </div>
 
               {/* Filter Tabs */}
@@ -261,7 +292,7 @@ export const DashboardSections: React.FC<DashboardSectionsProps> = ({
             <div className="divide-y divide-slate-100">
               {filteredTransactions.length === 0 ? (
                 <div className="py-8 text-center text-xs text-slate-400">
-                  No transactions recorded in this category yet.
+                  No transactions recorded for {shortPeriodLabel} in this category.
                 </div>
               ) : (
                 filteredTransactions.map((tx) => {

@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useMemo } from 'react';
 import {
   TrendingUp,
   TrendingDown,
@@ -12,47 +12,99 @@ import {
   CalendarDays,
 } from 'lucide-react';
 import { useFinancial } from '../../context/FinancialContext';
-import { formatINR } from '../../utils/formatters';
+import type { DashboardDateFilter } from '../../types';
+import {
+  formatINR,
+  getCurrentMonthISO,
+  getDashboardPeriodLabel,
+  isDateInDashboardPeriod,
+} from '../../utils/formatters';
 
 interface FinancialSummaryCardsProps {
   onNavigateTab?: (tab: string) => void;
+  dateFilter?: DashboardDateFilter;
 }
 
-export const FinancialSummaryCards: React.FC<FinancialSummaryCardsProps> = ({ onNavigateTab }) => {
-  const { summary } = useFinancial();
+const DEFAULT_ALL_TIME_FILTER: DashboardDateFilter = {
+  mode: 'all',
+  selectedMonth: getCurrentMonthISO(),
+  startDate: '',
+  endDate: '',
+};
+
+export const FinancialSummaryCards: React.FC<FinancialSummaryCardsProps> = ({
+  onNavigateTab,
+  dateFilter = DEFAULT_ALL_TIME_FILTER,
+}) => {
+  const { summary, incomes, expenses } = useFinancial();
+
+  const periodStats = useMemo(() => {
+    const filteredIncomes = incomes.filter((inc) => isDateInDashboardPeriod(inc.date, dateFilter));
+    const filteredExpenses = expenses.filter((exp) => isDateInDashboardPeriod(exp.date, dateFilter));
+    const totalIncome = filteredIncomes.reduce((acc, curr) => acc + curr.amount, 0);
+    const totalExpenses = filteredExpenses.reduce((acc, curr) => acc + curr.amount, 0);
+    const netBalance = totalIncome - totalExpenses;
+    const isFiltered = dateFilter.mode !== 'all';
+
+    return {
+      totalIncome,
+      incomeCount: filteredIncomes.length,
+      totalExpenses,
+      expenseCount: filteredExpenses.length,
+      availableBalance: isFiltered ? netBalance : summary.availableBalance,
+      netBalance,
+      isFiltered,
+      shortPeriodLabel: getDashboardPeriodLabel(dateFilter, true),
+    };
+  }, [incomes, expenses, dateFilter, summary.availableBalance]);
 
   const cards = [
     {
       title: 'Total Income',
-      amount: summary.totalIncome,
+      amount: periodStats.totalIncome,
+      subText: `${periodStats.incomeCount} ${periodStats.incomeCount === 1 ? 'entry' : 'entries'} • ${periodStats.shortPeriodLabel}`,
       icon: TrendingUp,
       color: 'text-emerald-600',
       bgColor: 'bg-emerald-50',
       borderColor: 'border-emerald-200/60',
-      badge: '+ Inflow',
+      badge: periodStats.isFiltered ? periodStats.shortPeriodLabel : '+ Inflow',
       badgeClass: 'bg-emerald-100 text-emerald-800',
       tab: 'income',
     },
     {
       title: 'Total Expenses',
-      amount: summary.totalExpenses,
+      amount: periodStats.totalExpenses,
+      subText: `${periodStats.expenseCount} ${periodStats.expenseCount === 1 ? 'entry' : 'entries'} • ${periodStats.shortPeriodLabel}`,
       icon: TrendingDown,
       color: 'text-red-600',
       bgColor: 'bg-red-50',
       borderColor: 'border-red-200/60',
-      badge: '- Outflow',
+      badge: periodStats.isFiltered ? periodStats.shortPeriodLabel : '- Outflow',
       badgeClass: 'bg-red-100 text-red-800',
       tab: 'expenses',
     },
     {
       title: 'Available Balance',
-      amount: summary.availableBalance,
+      amount: periodStats.availableBalance,
+      subText: periodStats.isFiltered
+        ? `All Accounts: ${formatINR(summary.availableBalance)}`
+        : `Net Cash Flow: ${formatINR(periodStats.netBalance)}`,
+      amountClass:
+        periodStats.availableBalance < 0 ? 'text-rose-600' : 'text-slate-900',
       icon: Wallet,
-      color: 'text-blue-600',
-      bgColor: 'bg-blue-50',
-      borderColor: 'border-blue-200/60',
-      badge: 'Net Liquidity',
-      badgeClass: 'bg-blue-100 text-blue-800',
+      color: periodStats.availableBalance < 0 ? 'text-rose-600' : 'text-blue-600',
+      bgColor: periodStats.availableBalance < 0 ? 'bg-rose-50' : 'bg-blue-50',
+      borderColor:
+        periodStats.availableBalance < 0 ? 'border-rose-200/60' : 'border-blue-200/60',
+      badge: periodStats.isFiltered
+        ? periodStats.availableBalance < 0
+          ? 'Deficit'
+          : periodStats.shortPeriodLabel
+        : 'Net Liquidity',
+      badgeClass:
+        periodStats.availableBalance < 0
+          ? 'bg-rose-100 text-rose-800'
+          : 'bg-blue-100 text-blue-800',
       tab: 'accounts',
     },
     {
@@ -156,16 +208,25 @@ export const FinancialSummaryCards: React.FC<FinancialSummaryCardsProps> = ({ on
             </div>
 
             <div>
-              <div className="text-xl font-bold text-slate-900 tracking-tight">
+              <div
+                className={`text-xl font-bold tracking-tight ${
+                  card.amountClass || 'text-slate-900'
+                }`}
+              >
                 {formatINR(card.amount)}
               </div>
-              <div className="mt-2 flex items-center justify-between">
+              {card.subText && (
+                <p className="text-[11px] text-slate-400 mt-0.5 truncate" title={card.subText}>
+                  {card.subText}
+                </p>
+              )}
+              <div className="mt-2 flex items-center justify-between gap-2">
                 <span
-                  className={`text-[10px] font-semibold px-2 py-0.5 rounded-full ${card.badgeClass}`}
+                  className={`text-[10px] font-semibold px-2 py-0.5 rounded-full truncate ${card.badgeClass}`}
                 >
                   {card.badge}
                 </span>
-                <span className="text-[11px] text-slate-400 group-hover:text-blue-600 transition-colors">
+                <span className="text-[11px] text-slate-400 group-hover:text-blue-600 transition-colors shrink-0">
                   View &rarr;
                 </span>
               </div>

@@ -15,7 +15,15 @@ import {
   Legend,
 } from 'recharts';
 import { useFinancial } from '../../context/FinancialContext';
-import { formatINR } from '../../utils/formatters';
+import type { DashboardDateFilter } from '../../types';
+import {
+  formatINR,
+  formatMonthLabel,
+  getCurrentMonthISO,
+  getDashboardPeriodLabel,
+  isDateInDashboardPeriod,
+  shiftMonth,
+} from '../../utils/formatters';
 
 const CHART_COLORS = [
   '#2563EB', // Primary Blue
@@ -30,45 +38,61 @@ const CHART_COLORS = [
   '#F97316', // Orange
 ];
 
-export const DashboardCharts: React.FC = () => {
+interface DashboardChartsProps {
+  dateFilter?: DashboardDateFilter;
+}
+
+const DEFAULT_ALL_TIME_FILTER: DashboardDateFilter = {
+  mode: 'all',
+  selectedMonth: getCurrentMonthISO(),
+  startDate: '',
+  endDate: '',
+};
+
+export const DashboardCharts: React.FC<DashboardChartsProps> = ({
+  dateFilter = DEFAULT_ALL_TIME_FILTER,
+}) => {
   const { expenses, incomes, lendings, borrowings, recurring } = useFinancial();
+  const shortPeriodLabel = getDashboardPeriodLabel(dateFilter, true);
 
-  // 1. Monthly Income vs Expense Data (Last 6 Months)
+  // 1. Monthly Income vs Expense Data (6 Months ending on selected month)
   const monthlyComparisonData = useMemo(() => {
-    // Generate months map
-    const monthsMap: { [key: string]: { month: string; income: number; expense: number } } = {};
-    const monthsOrder = ['Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov'];
+    const anchorMonth =
+      dateFilter.mode === 'month' && dateFilter.selectedMonth
+        ? dateFilter.selectedMonth
+        : dateFilter.mode === 'custom' && dateFilter.endDate
+        ? dateFilter.endDate.slice(0, 7)
+        : getCurrentMonthISO();
 
-    // Provide baseline data plus real totals
-    monthsOrder.forEach((m) => {
-      monthsMap[m] = { month: m, income: 0, expense: 0 };
+    const monthsList = Array.from({ length: 6 }, (_, i) => shiftMonth(anchorMonth, i - 5));
+    const incomeByMonth: Record<string, number> = {};
+    const expenseByMonth: Record<string, number> = {};
+
+    incomes.forEach((inc) => {
+      const ym = inc.date.slice(0, 7);
+      incomeByMonth[ym] = (incomeByMonth[ym] || 0) + inc.amount;
     });
 
-    // Seed mock baseline for previous months to show rich trends
-    monthsMap['Jun'] = { month: 'Jun', income: 115000, expense: 48000 };
-    monthsMap['Jul'] = { month: 'Jul', income: 120000, expense: 52000 };
-    monthsMap['Aug'] = { month: 'Aug', income: 125000, expense: 54000 };
-    monthsMap['Sep'] = { month: 'Sep', income: 130000, expense: 61000 };
-    monthsMap['Oct'] = { month: 'Oct', income: 140000, expense: 58000 };
+    expenses.forEach((exp) => {
+      const ym = exp.date.slice(0, 7);
+      expenseByMonth[ym] = (expenseByMonth[ym] || 0) + exp.amount;
+    });
 
-    // Nov dynamically computed
-    const novIncome = incomes.reduce((sum, inc) => sum + inc.amount, 0);
-    const novExpense = expenses.reduce((sum, exp) => sum + exp.amount, 0);
-    monthsMap['Nov'] = {
-      month: 'Nov (Current)',
-      income: novIncome,
-      expense: novExpense,
-    };
+    return monthsList.map((ym) => ({
+      month: formatMonthLabel(ym, true),
+      income: incomeByMonth[ym] || 0,
+      expense: expenseByMonth[ym] || 0,
+    }));
+  }, [incomes, expenses, dateFilter]);
 
-    return Object.values(monthsMap);
-  }, [incomes, expenses]);
-
-  // 2. Expense Category Breakdown (Top categories)
+  // 2. Expense Category Breakdown (Filtered by selected period)
   const categoryBreakdownData = useMemo(() => {
     const map: { [cat: string]: number } = {};
-    expenses.forEach((e) => {
-      map[e.category] = (map[e.category] || 0) + e.amount;
-    });
+    expenses
+      .filter((e) => isDateInDashboardPeriod(e.date, dateFilter))
+      .forEach((e) => {
+        map[e.category] = (map[e.category] || 0) + e.amount;
+      });
 
     const entries = Object.entries(map).map(([name, value]) => ({ name, value }));
     entries.sort((a, b) => b.value - a.value);
@@ -81,7 +105,7 @@ export const DashboardCharts: React.FC = () => {
       return top5;
     }
     return entries;
-  }, [expenses]);
+  }, [expenses, dateFilter]);
 
   // 3. Monthly Savings Trend (Savings = Income - Expenses)
   const savingsTrendData = useMemo(() => {
@@ -193,13 +217,13 @@ export const DashboardCharts: React.FC = () => {
             <p className="text-xs text-slate-400">Where money is spent</p>
           </div>
           <span className="text-xs font-semibold px-2.5 py-1 bg-slate-100 text-slate-700 rounded-full">
-            Proportion
+            {dateFilter.mode === 'all' ? 'Proportion' : shortPeriodLabel}
           </span>
         </div>
         <div className="h-64">
           {categoryBreakdownData.length === 0 ? (
             <div className="h-full flex items-center justify-center text-xs text-slate-400">
-              No expense records yet
+              No expense records for {shortPeriodLabel}
             </div>
           ) : (
             <ResponsiveContainer width="100%" height="100%">

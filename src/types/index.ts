@@ -173,3 +173,12 @@ export interface UserProfile {
 }
 
 export type SyncStatus = 'idle' | 'syncing' | 'synced' | 'error';
+
+export type DashboardPeriodMode = 'month' | 'custom' | 'all';
+
+export interface DashboardDateFilter {
+  mode: DashboardPeriodMode;
+  selectedMonth: string; // YYYY-MM
+  startDate: string; // YYYY-MM-DD
+  endDate: string; // YYYY-MM-DD
+}

@@ -1,3 +1,5 @@
+import type { DashboardDateFilter } from '../types';
+
 // Formatter utilities for INR currency and Indian date conventions
 
 export const formatINR = (amount: number, showDecimals: boolean = false): string => {
@@ -57,4 +59,57 @@ export const generateId = (prefix: string): string => {
   const now = new Date();
   const year = now.getFullYear();
   return `${prefix}-${year}-${randomStr}`;
+};
+
+export const getCurrentMonthISO = (date: Date = new Date()): string => {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  return `${year}-${month}`;
+};
+
+export const shiftMonth = (monthStr: string, delta: number): string => {
+  const [yearPart, monthPart] = monthStr.split('-').map(Number);
+  if (!yearPart || !monthPart) return getCurrentMonthISO();
+  const shifted = new Date(yearPart, monthPart - 1 + delta, 1);
+  return getCurrentMonthISO(shifted);
+};
+
+export const formatMonthLabel = (monthStr: string, short: boolean = false): string => {
+  const [yearPart, monthPart] = monthStr.split('-').map(Number);
+  if (!yearPart || !monthPart) return monthStr;
+  const d = new Date(yearPart, monthPart - 1, 1);
+  return d.toLocaleDateString('en-IN', {
+    month: short ? 'short' : 'long',
+    year: 'numeric',
+  });
+};
+
+export const getDashboardPeriodLabel = (
+  filter: DashboardDateFilter,
+  short: boolean = false
+): string => {
+  if (filter.mode === 'all') return 'All Time';
+  if (filter.mode === 'month') {
+    return formatMonthLabel(filter.selectedMonth, short);
+  }
+  const start = filter.startDate ? formatDate(filter.startDate) : 'Start';
+  const end = filter.endDate ? formatDate(filter.endDate) : 'Today';
+  return `${start} – ${end}`;
+};
+
+export const isDateInDashboardPeriod = (
+  dateStr: string | undefined,
+  filter: DashboardDateFilter
+): boolean => {
+  if (filter.mode === 'all') return true;
+  if (!dateStr) return false;
+  const isoDate = dateStr.split('T')[0];
+
+  if (filter.mode === 'month') {
+    return isoDate.startsWith(filter.selectedMonth);
+  }
+
+  if (filter.startDate && isoDate < filter.startDate) return false;
+  if (filter.endDate && isoDate > filter.endDate) return false;
+  return true;
 };
