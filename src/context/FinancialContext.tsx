@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect, useMemo, useCallback } from 'react';
+import React, { createContext, useContext, useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import {
   increment,
   onSnapshot,
@@ -10,12 +10,16 @@ import type {
   Category,
   Expense,
   Income,
+  IncomeSource,
   LendingRecord,
   BorrowingRecord,
+  PaymentMode,
   RecurringPayment,
   RecoveryTransaction,
   RepaymentTransaction,
   AppNotification,
+  SmsEntry,
+  SmsSyncSettings,
   SyncStatus,
 } from '../types';
 import {
@@ -28,6 +32,13 @@ import {
   initialRecurring,
 } from '../data/initialData';
 import { generateId, parseDateToISO, getDaysDiff } from '../utils/formatters';
+import {
+  buildExpenseTitleFromSms,
+  buildIncomeTitleFromSms,
+  parseBankSms,
+  type ParsedSmsResult,
+} from '../utils/smsParser';
+import SmsInbox, { isAndroidSmsSupported } from '../plugins/smsInbox';
 import { db } from '../firebase/config';
 import {
   getUserCollectionRef,
@@ -53,6 +64,11 @@ interface FinancialContextType {
   lendings: LendingRecord[];
   borrowings: BorrowingRecord[];
   recurring: RecurringPayment[];
+  smsEntries: SmsEntry[];
+  smsSettings: SmsSyncSettings;
+  smsPermissionGranted: boolean | null;
+  notificationPermissionGranted: boolean | null;
+  isSmsSyncing: boolean;
   notifications: AppNotification[];
 
   // Sync & loading state
@@ -105,6 +121,41 @@ interface FinancialContextType {
   markNotificationRead: (id: string) => void;
   clearNotifications: () => void;
 
+  // Mobile SMS / Messenger Auto-Tracker
+  updateSmsSettings: (updates: Partial<SmsSyncSettings>) => Promise<void>;
+  requestAndroidSmsPermission: () => Promise<boolean>;
+  openAndroidNotificationSettings: () => Promise<void>;
+  refreshAndroidPermissions: () => Promise<void>;
+  syncAndroidSmsInbox: (options?: {
+    lookbackDays?: number;
+  }) => Promise<{ scanned: number; detected: number; added: number; queued: number }>;
+  processRawSmsMessage: (
+    sender: string,
+    body: string,
+    receivedAtMs?: number
+  ) => Promise<{
+    detected: boolean;
+    status?: 'added' | 'pending' | 'duplicate';
+    entry?: SmsEntry;
+  }>;
+  approveSmsEntry: (
+    entryId: string,
+    overrides?: {
+      title?: string;
+      amount?: number;
+      date?: string;
+      account?: string;
+      paymentMode?: PaymentMode;
+      category?: string;
+      source?: IncomeSource;
+      merchantOrParty?: string;
+      notes?: string;
+    }
+  ) => Promise<void>;
+  ignoreSmsEntry: (entryId: string) => Promise<void>;
+  deleteSmsEntry: (entryId: string) => Promise<void>;
+  clearIgnoredSmsEntries: () => Promise<void>;
+
   // Computed Financial Totals
   summary: {
     totalIncome: number;
@@ -135,6 +186,14 @@ export const FinancialProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const [lendings, setLendings] = useState<LendingRecord[]>([]);
   const [borrowings, setBorrowings] = useState<BorrowingRecord[]>([]);
   const [recurring, setRecurring] = useState<RecurringPayment[]>([]);
+  const [smsEntries, setSmsEntries] = useState<SmsEntry[]>([]);
+  const [smsSettings, setSmsSettings] = useState<SmsSyncSettings>({
+    enabled: false,
+    autoAdd: false,
+  });
+  const [smsPermissionGranted, setSmsPermissionGranted] = useState<boolean | null>(null);
+  const [notificationPermissionGranted, setNotificationPermissionGranted] = useState<boolean | null>(null);
+  const [isSmsSyncing, setIsSmsSyncing] = useState<boolean>(false);
   const [readNotifications, setReadNotifications] = useState<string[]>([]);
 
   const [isDataLoading, setIsDataLoading] = useState<boolean>(Boolean(uid && db));
@@ -148,7 +207,7 @@ export const FinancialProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     }
 
     const loaded = new Set<string>();
-    const TOTAL_SUBSCRIPTIONS = 8;
+    const TOTAL_SUBSCRIPTIONS = 9;
     const markLoaded = (key: string) => {
       loaded.add(key);
       if (loaded.size >= TOTAL_SUBSCRIPTIONS) {
@@ -170,6 +229,16 @@ export const FinancialProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         if (docSnap.exists()) {
           const data = docSnap.data();
           setReadNotifications(Array.isArray(data.readNotifications) ? data.readNotifications : []);
+          if (data.smsSettings && typeof data.smsSettings === 'object') {
+            const raw = data.smsSettings as Partial<SmsSyncSettings>;
+            setSmsSettings({
+              enabled: Boolean(raw.enabled),
+              autoAdd: Boolean(raw.autoAdd),
+              defaultExpenseAccount: raw.defaultExpenseAccount,
+              defaultIncomeAccount: raw.defaultIncomeAccount,
+              lastSyncedAt: raw.lastSyncedAt,
+            });
+          }
         }
         markLoaded('profile');
       },
@@ -257,6 +326,20 @@ export const FinancialProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       handleSnapshotError
     );
 
+    const unsubSmsEntries = onSnapshot(
+      getUserCollectionRef(uid, 'smsEntries'),
+      (snap) => {
+        const list = snap.docs.map((d) => d.data() as SmsEntry);
+        list.sort(
+          (a, b) =>
+            b.receivedAt.localeCompare(a.receivedAt) || b.createdAt.localeCompare(a.createdAt)
+        );
+        setSmsEntries(list);
+        markLoaded('smsEntries');
+      },
+      handleSnapshotError
+    );
+
     return () => {
       unsubProfile();
       unsubAccounts();
@@ -266,6 +349,7 @@ export const FinancialProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       unsubLendings();
       unsubBorrowings();
       unsubRecurring();
+      unsubSmsEntries();
     };
   }, [uid]);
 
@@ -806,6 +890,7 @@ const deleteLending = (id: string) => {
               lendings: initialLendings,
               borrowings: initialBorrowings,
               recurring: initialRecurring,
+              smsEntries: [],
             })
           );
         };
@@ -821,6 +906,7 @@ const deleteLending = (id: string) => {
               lendings: [],
               borrowings: [],
               recurring: [],
+              smsEntries: [],
             })
           );
         };
@@ -844,6 +930,608 @@ const deleteLending = (id: string) => {
           setReadNotifications(allIds);
           void runDbAction(() => updateUserProfileDoc(uid, { readNotifications: allIds }));
         };
+
+        // Keep refs for live SMS BroadcastReceiver callbacks without re-subscribing
+        const smsRuntimeRef = useRef({
+          accounts,
+          categories,
+          smsEntries,
+          smsSettings,
+        });
+        useEffect(() => {
+          smsRuntimeRef.current = { accounts, categories, smsEntries, smsSettings };
+        }, [accounts, categories, smsEntries, smsSettings]);
+
+        const persistParsedSmsBatch = useCallback(
+          async (
+            parsedItems: ParsedSmsResult[],
+            autoAddMode: boolean,
+            updateLastSynced: boolean
+          ): Promise<{ added: number; queued: number; createdEntries: SmsEntry[] }> => {
+            if (!uid || !db) {
+              return { added: 0, queued: 0, createdEntries: [] };
+            }
+            const firestore = db;
+            const knownHashes = new Set(smsRuntimeRef.current.smsEntries.map((e) => e.smsHash));
+            const recentSignatures = smsRuntimeRef.current.smsEntries
+              .filter((e) => e.status !== 'ignored')
+              .map((e) => ({
+                type: e.type,
+                amount: e.amount,
+                sender: e.sender.toLowerCase(),
+                ts: Date.parse(e.receivedAt) || 0,
+              }));
+            const ops: Array<(batch: WriteBatch) => void> = [];
+            const balanceDeltas: Array<{ accountName: string; delta: number }> = [];
+            const createdEntries: SmsEntry[] = [];
+            let added = 0;
+            let queued = 0;
+
+            for (const parsed of parsedItems) {
+              if (knownHashes.has(parsed.smsHash)) {
+                continue;
+              }
+              const parsedTs = Date.parse(parsed.receivedAt) || Date.now();
+              const parsedSenderLower = parsed.sender.toLowerCase();
+              const isCrossSourceDuplicate = recentSignatures.some(
+                (sig) =>
+                  sig.type === parsed.type &&
+                  Math.abs(sig.amount - parsed.amount) < 0.01 &&
+                  sig.sender !== parsedSenderLower &&
+                  Math.abs(sig.ts - parsedTs) <= 120_000
+              );
+              if (isCrossSourceDuplicate) {
+                continue;
+              }
+              knownHashes.add(parsed.smsHash);
+              recentSignatures.push({
+                type: parsed.type,
+                amount: parsed.amount,
+                sender: parsedSenderLower,
+                ts: parsedTs,
+              });
+
+              const nowIso = new Date().toISOString();
+              const entryId = generateId('SMS');
+              const fallbackAccount =
+                parsed.type === 'debit'
+                  ? smsRuntimeRef.current.smsSettings.defaultExpenseAccount ||
+                    smsRuntimeRef.current.accounts[0]?.name ||
+                    ''
+                  : smsRuntimeRef.current.smsSettings.defaultIncomeAccount ||
+                    smsRuntimeRef.current.accounts[0]?.name ||
+                    '';
+              const targetAccount = (parsed.matchedAccount || fallbackAccount).slice(0, 100);
+
+              let linkedRecordId: string | undefined;
+              let status: SmsEntry['status'] = 'pending';
+
+              if (autoAddMode) {
+                status = 'added';
+                if (parsed.type === 'debit') {
+                  const expId = generateId('EXP');
+                  linkedRecordId = expId;
+                  const newExpense: Expense = {
+                    id: expId,
+                    date: parsed.date,
+                    title: buildExpenseTitleFromSms(parsed),
+                    category: (parsed.suggestedCategory || 'Other').slice(0, 100),
+                    amount: parsed.amount,
+                    paymentMode: parsed.paymentMode,
+                    paidFromAccount: targetAccount,
+                    merchant: parsed.merchantOrParty?.slice(0, 150),
+                    description: `Auto-added from SMS (${parsed.sender}): ${parsed.body}`.slice(0, 1000),
+                    tags: ['sms-auto', parsed.paymentMode.toLowerCase().replace(/\s+/g, '-')],
+                    createdAt: nowIso,
+                  };
+                  ops.push((batch) =>
+                    batch.set(getUserItemDocRef(uid, 'expenses', expId), stripUndefined(newExpense))
+                  );
+                  if (targetAccount) {
+                    balanceDeltas.push({ accountName: targetAccount, delta: -parsed.amount });
+                  }
+                  added++;
+                } else {
+                  const incId = generateId('INC');
+                  linkedRecordId = incId;
+                  const newIncome: Income = {
+                    id: incId,
+                    date: parsed.date,
+                    source: parsed.suggestedIncomeSource || 'Other Income',
+                    title: buildIncomeTitleFromSms(parsed),
+                    amount: parsed.amount,
+                    receivedInAccount: targetAccount,
+                    paymentMode: parsed.paymentMode,
+                    description: `Auto-added from SMS (${parsed.sender}): ${parsed.body}`.slice(0, 1000),
+                    createdAt: nowIso,
+                  };
+                  ops.push((batch) =>
+                    batch.set(getUserItemDocRef(uid, 'incomes', incId), stripUndefined(newIncome))
+                  );
+                  if (targetAccount) {
+                    balanceDeltas.push({ accountName: targetAccount, delta: parsed.amount });
+                  }
+                  added++;
+                }
+              } else {
+                queued++;
+              }
+
+              const entry: SmsEntry = {
+                id: entryId,
+                smsHash: parsed.smsHash,
+                sender: parsed.sender,
+                body: parsed.body,
+                receivedAt: parsed.receivedAt,
+                date: parsed.date,
+                type: parsed.type,
+                amount: parsed.amount,
+                accountHint: parsed.accountHint,
+                matchedAccount: targetAccount || undefined,
+                merchantOrParty: parsed.merchantOrParty,
+                paymentMode: parsed.paymentMode,
+                suggestedCategory: parsed.suggestedCategory,
+                suggestedIncomeSource: parsed.suggestedIncomeSource,
+                referenceId: parsed.referenceId,
+                status,
+                linkedRecordId,
+                createdAt: nowIso,
+              };
+              createdEntries.push(entry);
+              ops.push((batch) =>
+                batch.set(getUserItemDocRef(uid, 'smsEntries', entryId), stripUndefined(entry))
+              );
+            }
+
+            if (balanceDeltas.length > 0) {
+              ops.push((batch) => applyAccountDeltasToBatch(batch, uid, balanceDeltas));
+            }
+
+            if (updateLastSynced) {
+              const nextSettings: SmsSyncSettings = {
+                ...smsRuntimeRef.current.smsSettings,
+                lastSyncedAt: new Date().toISOString(),
+              };
+              ops.push((batch) =>
+                batch.set(
+                  getUserDocRef(uid),
+                  stripUndefined({ smsSettings: nextSettings, updatedAt: new Date().toISOString() }),
+                  { merge: true }
+                )
+              );
+            }
+
+            if (ops.length > 0) {
+              await runDbAction(async () => {
+                const CHUNK_SIZE = 350;
+                for (let i = 0; i < ops.length; i += CHUNK_SIZE) {
+                  const batch = writeBatch(firestore);
+                  ops.slice(i, i + CHUNK_SIZE).forEach((fn) => fn(batch));
+                  await batch.commit();
+                }
+              });
+            }
+
+            return { added, queued, createdEntries };
+          },
+          [uid, applyAccountDeltasToBatch, runDbAction]
+        );
+
+        const updateSmsSettings = useCallback(
+          async (updates: Partial<SmsSyncSettings>) => {
+            if (!uid) return;
+            const next: SmsSyncSettings = {
+              ...smsRuntimeRef.current.smsSettings,
+              ...updates,
+            };
+            setSmsSettings(next);
+            await runDbAction(() => updateUserProfileDoc(uid, { smsSettings: next }));
+          },
+          [uid, runDbAction]
+        );
+
+        const checkAndroidSmsPermission = useCallback(async () => {
+          if (!isAndroidSmsSupported()) {
+            setSmsPermissionGranted(false);
+            return false;
+          }
+          try {
+            const res = await SmsInbox.hasSmsPermission();
+            setSmsPermissionGranted(res.granted);
+            return res.granted;
+          } catch (err) {
+            console.error('Failed to check SMS permission:', err);
+            setSmsPermissionGranted(false);
+            return false;
+          }
+        }, []);
+
+        const checkAndroidNotificationPermission = useCallback(async () => {
+          if (!isAndroidSmsSupported()) {
+            setNotificationPermissionGranted(false);
+            return false;
+          }
+          try {
+            const res = await SmsInbox.hasNotificationListenerPermission();
+            setNotificationPermissionGranted(res.granted);
+            return res.granted;
+          } catch (err) {
+            console.error('Failed to check Notification Listener permission:', err);
+            setNotificationPermissionGranted(false);
+            return false;
+          }
+        }, []);
+
+        const refreshAndroidPermissions = useCallback(async () => {
+          await Promise.all([
+            checkAndroidSmsPermission(),
+            checkAndroidNotificationPermission(),
+          ]);
+        }, [checkAndroidSmsPermission, checkAndroidNotificationPermission]);
+
+        const openAndroidNotificationSettings = useCallback(async () => {
+          if (!isAndroidSmsSupported()) return;
+          try {
+            await SmsInbox.openNotificationListenerSettings();
+          } catch (err) {
+            console.error('Failed to open Notification Access settings:', err);
+          }
+        }, []);
+
+        const requestAndroidSmsPermission = useCallback(async () => {
+          if (!isAndroidSmsSupported()) {
+            setSmsPermissionGranted(false);
+            return false;
+          }
+          try {
+            const res = await SmsInbox.requestSmsPermission();
+            setSmsPermissionGranted(res.granted);
+            return res.granted;
+          } catch (err) {
+            console.error('Failed to request SMS permission:', err);
+            setSmsPermissionGranted(false);
+            return false;
+          }
+        }, []);
+
+        const syncAndroidSmsInbox = useCallback(
+          async (options?: { lookbackDays?: number }) => {
+            if (!isAndroidSmsSupported()) {
+              return { scanned: 0, detected: 0, added: 0, queued: 0 };
+            }
+            const granted = await checkAndroidSmsPermission();
+            if (!granted) {
+              throw new Error('Android SMS permission is required to read your message inbox.');
+            }
+
+            setIsSmsSyncing(true);
+            try {
+              const lookbackDays = options?.lookbackDays ?? 14;
+              const fallbackSince = Date.now() - lookbackDays * 24 * 60 * 60 * 1000;
+              const lastSyncedMs = smsRuntimeRef.current.smsSettings.lastSyncedAt
+                ? Date.parse(smsRuntimeRef.current.smsSettings.lastSyncedAt)
+                : NaN;
+              // Overlap by 5 minutes to avoid boundary misses
+              const sinceTimestamp =
+                !options?.lookbackDays && Number.isFinite(lastSyncedMs)
+                  ? Math.max(fallbackSince, lastSyncedMs - 5 * 60 * 1000)
+                  : fallbackSince;
+
+              const { messages } = await SmsInbox.getRecentSms({
+                sinceTimestamp,
+                limit: 120,
+              });
+
+              const parsedList: ParsedSmsResult[] = [];
+              for (const msg of messages) {
+                const parsed = parseBankSms({
+                  sender: msg.sender,
+                  body: msg.body,
+                  receivedAtMs: msg.timestamp,
+                  accounts: smsRuntimeRef.current.accounts,
+                  categories: smsRuntimeRef.current.categories,
+                  defaultExpenseAccount: smsRuntimeRef.current.smsSettings.defaultExpenseAccount,
+                  defaultIncomeAccount: smsRuntimeRef.current.smsSettings.defaultIncomeAccount,
+                });
+                if (parsed) {
+                  parsedList.push(parsed);
+                }
+              }
+
+              const { added, queued } = await persistParsedSmsBatch(
+                parsedList,
+                smsRuntimeRef.current.smsSettings.autoAdd,
+                true
+              );
+
+              return {
+                scanned: messages.length,
+                detected: parsedList.length,
+                added,
+                queued,
+              };
+            } finally {
+              setIsSmsSyncing(false);
+            }
+          },
+          [checkAndroidSmsPermission, persistParsedSmsBatch]
+        );
+
+        const processRawSmsMessage = useCallback(
+          async (sender: string, body: string, receivedAtMs?: number) => {
+            const parsed = parseBankSms({
+              sender,
+              body,
+              receivedAtMs,
+              accounts: smsRuntimeRef.current.accounts,
+              categories: smsRuntimeRef.current.categories,
+              defaultExpenseAccount: smsRuntimeRef.current.smsSettings.defaultExpenseAccount,
+              defaultIncomeAccount: smsRuntimeRef.current.smsSettings.defaultIncomeAccount,
+            });
+            if (!parsed) {
+              return { detected: false };
+            }
+            const alreadyExists = smsRuntimeRef.current.smsEntries.some(
+              (e) => e.smsHash === parsed.smsHash
+            );
+            if (alreadyExists) {
+              return { detected: true, status: 'duplicate' as const };
+            }
+            const { createdEntries } = await persistParsedSmsBatch(
+              [parsed],
+              smsRuntimeRef.current.smsSettings.autoAdd,
+              false
+            );
+            const created = createdEntries[0];
+            return {
+              detected: true,
+              status: created?.status === 'added' ? ('added' as const) : ('pending' as const),
+              entry: created,
+            };
+          },
+          [persistParsedSmsBatch]
+        );
+
+        const approveSmsEntry = useCallback(
+          async (
+            entryId: string,
+            overrides?: {
+              title?: string;
+              amount?: number;
+              date?: string;
+              account?: string;
+              paymentMode?: PaymentMode;
+              category?: string;
+              source?: IncomeSource;
+              merchantOrParty?: string;
+              notes?: string;
+            }
+          ) => {
+            if (!uid || !db) return;
+            const entry = smsEntries.find((e) => e.id === entryId);
+            if (!entry || entry.status === 'added') return;
+
+            const firestore = db;
+            const amount = overrides?.amount && overrides.amount > 0 ? overrides.amount : entry.amount;
+            const date = overrides?.date || entry.date;
+            const paymentMode = overrides?.paymentMode || entry.paymentMode;
+            const accountName = (
+              overrides?.account ||
+              entry.matchedAccount ||
+              accounts[0]?.name ||
+              ''
+            ).slice(0, 100);
+            const nowIso = new Date().toISOString();
+
+            await runDbAction(async () => {
+              const batch = writeBatch(firestore);
+              let linkedRecordId: string;
+
+              if (entry.type === 'debit') {
+                linkedRecordId = generateId('EXP');
+                const newExpense: Expense = {
+                  id: linkedRecordId,
+                  date,
+                  title: (overrides?.title?.trim() || buildExpenseTitleFromSms(entry)).slice(0, 200),
+                  category: (overrides?.category || entry.suggestedCategory || 'Other').slice(0, 100),
+                  amount,
+                  paymentMode,
+                  paidFromAccount: accountName,
+                  merchant: (overrides?.merchantOrParty ?? entry.merchantOrParty)?.slice(0, 150),
+                  description: (
+                    overrides?.notes?.trim() ||
+                    `Added from SMS (${entry.sender}): ${entry.body}`
+                  ).slice(0, 1000),
+                  tags: ['sms-import', paymentMode.toLowerCase().replace(/\s+/g, '-')],
+                  createdAt: nowIso,
+                };
+                batch.set(
+                  getUserItemDocRef(uid, 'expenses', linkedRecordId),
+                  stripUndefined(newExpense)
+                );
+                if (accountName) {
+                  applyAccountDeltasToBatch(batch, uid, [
+                    { accountName, delta: -amount },
+                  ]);
+                }
+              } else {
+                linkedRecordId = generateId('INC');
+                const newIncome: Income = {
+                  id: linkedRecordId,
+                  date,
+                  source: overrides?.source || entry.suggestedIncomeSource || 'Other Income',
+                  title: (overrides?.title?.trim() || buildIncomeTitleFromSms(entry)).slice(0, 200),
+                  amount,
+                  receivedInAccount: accountName,
+                  paymentMode,
+                  description: (
+                    overrides?.notes?.trim() ||
+                    `Added from SMS (${entry.sender}): ${entry.body}`
+                  ).slice(0, 1000),
+                  createdAt: nowIso,
+                };
+                batch.set(
+                  getUserItemDocRef(uid, 'incomes', linkedRecordId),
+                  stripUndefined(newIncome)
+                );
+                if (accountName) {
+                  applyAccountDeltasToBatch(batch, uid, [
+                    { accountName, delta: amount },
+                  ]);
+                }
+              }
+
+              batch.update(
+                getUserItemDocRef(uid, 'smsEntries', entryId),
+                stripUndefined({
+                  status: 'added',
+                  linkedRecordId,
+                  matchedAccount: accountName || undefined,
+                  amount,
+                  date,
+                  paymentMode,
+                })
+              );
+
+              await batch.commit();
+            });
+          },
+          [uid, smsEntries, accounts, applyAccountDeltasToBatch, runDbAction]
+        );
+
+        const ignoreSmsEntry = useCallback(
+          async (entryId: string) => {
+            if (!uid) return;
+            await runDbAction(() =>
+              patchUserItem(uid, 'smsEntries', entryId, { status: 'ignored' })
+            );
+          },
+          [uid, runDbAction]
+        );
+
+        const deleteSmsEntry = useCallback(
+          async (entryId: string) => {
+            if (!uid) return;
+            await runDbAction(() => removeUserItem(uid, 'smsEntries', entryId));
+          },
+          [uid, runDbAction]
+        );
+
+        const clearIgnoredSmsEntries = useCallback(async () => {
+          if (!uid || !db) return;
+          const ignored = smsEntries.filter((e) => e.status === 'ignored');
+          if (ignored.length === 0) return;
+          const firestore = db;
+          await runDbAction(async () => {
+            const CHUNK_SIZE = 400;
+            for (let i = 0; i < ignored.length; i += CHUNK_SIZE) {
+              const batch = writeBatch(firestore);
+              ignored.slice(i, i + CHUNK_SIZE).forEach((entry) => {
+                batch.delete(getUserItemDocRef(uid, 'smsEntries', entry.id));
+              });
+              await batch.commit();
+            }
+          });
+        }, [uid, smsEntries, runDbAction]);
+
+        const drainQueuedPaymentNotifications = useCallback(async () => {
+          if (!isAndroidSmsSupported() || !smsRuntimeRef.current.smsSettings.enabled) return;
+          try {
+            const { messages } = await SmsInbox.drainQueuedNotifications();
+            if (!messages || messages.length === 0) return;
+            const parsedList: ParsedSmsResult[] = [];
+            for (const msg of messages) {
+              const parsed = parseBankSms({
+                sender: msg.sender,
+                body: msg.body,
+                receivedAtMs: msg.timestamp,
+                accounts: smsRuntimeRef.current.accounts,
+                categories: smsRuntimeRef.current.categories,
+                defaultExpenseAccount: smsRuntimeRef.current.smsSettings.defaultExpenseAccount,
+                defaultIncomeAccount: smsRuntimeRef.current.smsSettings.defaultIncomeAccount,
+              });
+              if (parsed) parsedList.push(parsed);
+            }
+            if (parsedList.length > 0) {
+              await persistParsedSmsBatch(
+                parsedList,
+                smsRuntimeRef.current.smsSettings.autoAdd,
+                false
+              );
+            }
+          } catch (err) {
+            console.warn('Failed to drain queued notifications:', err);
+          }
+        }, [persistParsedSmsBatch]);
+
+        // Android SMS & Notification listener + automatic inbox/queue sync on launch/resume
+        useEffect(() => {
+          if (!uid || !isAndroidSmsSupported()) return;
+
+          let mounted = true;
+          let listenerHandle: { remove: () => Promise<void> } | null = null;
+
+          const setupNativeSms = async () => {
+            const [smsGranted, notifGranted] = await Promise.all([
+              checkAndroidSmsPermission(),
+              checkAndroidNotificationPermission(),
+            ]);
+            if (!mounted || !smsSettings.enabled) return;
+
+            if (smsGranted) {
+              try {
+                await syncAndroidSmsInbox();
+              } catch (err) {
+                console.warn('Auto SMS inbox sync skipped:', err);
+              }
+            }
+
+            if (notifGranted) {
+              await drainQueuedPaymentNotifications();
+            }
+
+            if (smsGranted || notifGranted) {
+              try {
+                listenerHandle = await SmsInbox.addListener('smsReceived', (sms) => {
+                  if (!smsRuntimeRef.current.smsSettings.enabled) return;
+                  void processRawSmsMessage(sms.sender, sms.body, sms.timestamp);
+                });
+              } catch (err) {
+                console.warn('Could not attach SMS/Notification listener:', err);
+              }
+            }
+          };
+
+          void setupNativeSms();
+
+          const handleVisibility = () => {
+            if (document.visibilityState === 'visible') {
+              void refreshAndroidPermissions();
+              if (smsRuntimeRef.current.smsSettings.enabled) {
+                void syncAndroidSmsInbox().catch(() => {});
+                void drainQueuedPaymentNotifications();
+              }
+            }
+          };
+          document.addEventListener('visibilitychange', handleVisibility);
+
+          return () => {
+            mounted = false;
+            document.removeEventListener('visibilitychange', handleVisibility);
+            if (listenerHandle) {
+              void listenerHandle.remove();
+            }
+          };
+        }, [
+          uid,
+          smsSettings.enabled,
+          checkAndroidSmsPermission,
+          checkAndroidNotificationPermission,
+          refreshAndroidPermissions,
+          syncAndroidSmsInbox,
+          drainQueuedPaymentNotifications,
+          processRawSmsMessage,
+        ]);
 
         // Dynamic Summaries
         const summary = useMemo(() => {
@@ -949,8 +1637,23 @@ const deleteLending = (id: string) => {
             }
           });
 
+          const pendingSms = smsEntries.filter((e) => e.status === 'pending');
+          if (pendingSms.length > 0) {
+            const latestDate = pendingSms[0].date;
+            const notifId = `notif-sms-pending-${pendingSms.length}`;
+            notifs.push({
+              id: notifId,
+              title: `${pendingSms.length} SMS Transaction${pendingSms.length > 1 ? 's' : ''} Pending`,
+              message: 'New bank/UPI credit or debit SMS detected. Review & add to Expenses or Income.',
+              type: 'info',
+              date: latestDate,
+              linkTab: 'sms',
+              read: readNotifications.includes(notifId),
+            });
+          }
+
           return notifs;
-        }, [lendings, recurring, readNotifications]);
+        }, [lendings, recurring, smsEntries, readNotifications]);
 
         return (
           <FinancialContext.Provider
@@ -962,6 +1665,11 @@ const deleteLending = (id: string) => {
               lendings,
               borrowings,
               recurring,
+              smsEntries,
+              smsSettings,
+              smsPermissionGranted,
+              notificationPermissionGranted,
+              isSmsSyncing,
               notifications,
               isDataLoading,
               syncStatus,
@@ -997,6 +1705,16 @@ const deleteLending = (id: string) => {
               importUserData,
               markNotificationRead,
               clearNotifications,
+              updateSmsSettings,
+              requestAndroidSmsPermission,
+              openAndroidNotificationSettings,
+              refreshAndroidPermissions,
+              syncAndroidSmsInbox,
+              processRawSmsMessage,
+              approveSmsEntry,
+              ignoreSmsEntry,
+              deleteSmsEntry,
+              clearIgnoredSmsEntries,
               summary,
             }}
           >

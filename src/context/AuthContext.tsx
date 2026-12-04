@@ -13,6 +13,7 @@ import {
 import { auth, isFirebaseConfigured } from '../firebase/config';
 import { ensureUserInitialized, updateUserProfileDoc } from '../firebase/firestoreService';
 import type { UserProfile } from '../types';
+import { normalizePhoneNumber } from '../utils/phone';
 
 interface AuthContextType {
   user: User | null;
@@ -24,12 +25,14 @@ interface AuthContextType {
     name: string,
     email: string,
     password: string,
-    seedSampleData?: boolean
+    seedSampleData?: boolean,
+    phoneNumber?: string
   ) => Promise<void>;
   loginWithGoogle: () => Promise<void>;
   logout: () => Promise<void>;
   resetPassword: (email: string) => Promise<void>;
   updateDisplayName: (newName: string) => Promise<void>;
+  updateProfileDetails: (details: { displayName: string; phoneNumber?: string }) => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
@@ -67,9 +70,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
   const [authLoading, setAuthLoading] = useState<boolean>(isFirebaseConfigured);
 
-  // Prevents a race where onAuthStateChanged fires before register() sets displayName & seed preference
+  // Prevents a race where onAuthStateChanged fires before register() sets displayName, phone & seed preference
   const pendingRegistrationRef = useRef<{
     displayName: string;
+    phoneNumber?: string;
     seedSampleData: boolean;
   } | null>(null);
 
@@ -99,6 +103,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         const profile = await ensureUserInitialized(firebaseUser.uid, {
           displayName: fallbackName,
           email: firebaseUser.email || '',
+          phoneNumber: pending?.phoneNumber,
           seedSampleData: pending?.seedSampleData ?? false,
         });
 
@@ -135,12 +140,15 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     name: string,
     email: string,
     password: string,
-    seedSampleData: boolean = false
+    seedSampleData: boolean = false,
+    phoneNumber?: string
   ) => {
     if (!auth) throw new Error('Firebase is not configured.');
     const trimmedName = name.trim();
+    const normalizedPhone = phoneNumber ? normalizePhoneNumber(phoneNumber) : undefined;
     pendingRegistrationRef.current = {
       displayName: trimmedName,
+      phoneNumber: normalizedPhone || undefined,
       seedSampleData,
     };
 
@@ -151,11 +159,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
       setUserProfile((prev) =>
         prev
-          ? { ...prev, displayName: trimmedName || prev.displayName }
+          ? {
+              ...prev,
+              displayName: trimmedName || prev.displayName,
+              ...(normalizedPhone ? { phoneNumber: normalizedPhone } : {}),
+            }
           : {
               uid: credential.user.uid,
               displayName: trimmedName || email.split('@')[0],
               email: credential.user.email || email,
+              ...(normalizedPhone ? { phoneNumber: normalizedPhone } : {}),
               currency: 'INR',
               createdAt: new Date().toISOString(),
             }
@@ -199,6 +212,27 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setUserProfile((prev) => (prev ? { ...prev, displayName: trimmed } : prev));
   };
 
+  const updateProfileDetails = async (details: { displayName: string; phoneNumber?: string }) => {
+    if (!auth || !auth.currentUser) throw new Error('No user signed in.');
+    const trimmed = details.displayName.trim();
+    if (!trimmed) throw new Error('Display name cannot be empty.');
+    const normalizedPhone = details.phoneNumber ? normalizePhoneNumber(details.phoneNumber) : '';
+    await updateProfile(auth.currentUser, { displayName: trimmed });
+    await updateUserProfileDoc(auth.currentUser.uid, {
+      displayName: trimmed,
+      phoneNumber: normalizedPhone,
+    });
+    setUserProfile((prev) =>
+      prev
+        ? {
+            ...prev,
+            displayName: trimmed,
+            phoneNumber: normalizedPhone || undefined,
+          }
+        : prev
+    );
+  };
+
   return (
     <AuthContext.Provider
       value={{
@@ -212,6 +246,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         logout,
         resetPassword,
         updateDisplayName,
+        updateProfileDetails,
       }}
     >
       {children}

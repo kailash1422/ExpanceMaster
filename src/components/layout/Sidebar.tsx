@@ -12,10 +12,12 @@ import {
   CreditCard,
   LogOut,
   Building2,
+  MessageSquareText,
 } from 'lucide-react';
 import logoImg from '../../assets/rupeetrack-logo.png';
 import { useAuth } from '../../context/AuthContext';
 import { useFinancial } from '../../context/FinancialContext';
+import { formatPhoneDisplay } from '../../utils/phone';
 
 interface SidebarProps {
   activeTab: string;
@@ -40,14 +42,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
   setIsOpen,
 }) => {
   const { user, userProfile, logout } = useAuth();
-  const { accounts, lendings, borrowings, recurring } = useFinancial();
+  const { accounts, lendings, borrowings, recurring, smsEntries } = useFinancial();
 
   const displayName =
     userProfile?.displayName || user?.displayName || user?.email?.split('@')[0] || 'User';
   const email = userProfile?.email || user?.email || '';
+  const phoneDisplay = formatPhoneDisplay(userProfile?.phoneNumber);
   const initials = getInitials(displayName, email);
 
   // Badges calculation
+  const pendingSmsCount = smsEntries.filter((s) => s.status === 'pending').length;
   const pendingLendingsCount = lendings.filter(
     (l) => l.status === 'Pending' || l.status === 'Partially Received' || l.status === 'Overdue'
   ).length;
@@ -89,6 +93,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
       icon: Building2,
       badge: accounts.length > 0 ? accounts.length : undefined,
       badgeColor: 'bg-slate-800 text-slate-300',
+    },
+    {
+      id: 'sms',
+      label: 'SMS Auto-Tracker',
+      icon: MessageSquareText,
+      badge: pendingSmsCount > 0 ? pendingSmsCount : undefined,
+      badgeColor: 'bg-emerald-100 text-emerald-700',
     },
     { id: 'reports', label: 'Reports & Health', icon: BarChart3 },
     { id: 'settings', label: 'Accounts & Database', icon: Sliders },
@@ -193,7 +204,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <div className="flex-1 min-w-0">
             <p className="text-xs font-semibold text-white truncate">{displayName}</p>
             <p className="text-[11px] text-emerald-400 font-medium truncate">
-              {email || 'Firebase Cloud Sync'}
+              {phoneDisplay || email || 'Firebase Cloud Sync'}
             </p>
           </div>
           <button

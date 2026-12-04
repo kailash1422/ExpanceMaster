@@ -161,15 +161,49 @@ export interface AppNotification {
   read: boolean;
 }
 
+export interface SmsSyncSettings {
+  enabled: boolean;
+  autoAdd: boolean;
+  defaultExpenseAccount?: string;
+  defaultIncomeAccount?: string;
+  lastSyncedAt?: string;
+}
+
+export type SmsEntryType = 'debit' | 'credit';
+export type SmsEntryStatus = 'pending' | 'added' | 'ignored';
+
+export interface SmsEntry {
+  id: string;
+  smsHash: string;
+  sender: string;
+  body: string;
+  receivedAt: string; // ISO timestamp
+  date: string; // YYYY-MM-DD
+  type: SmsEntryType;
+  amount: number;
+  accountHint?: string;
+  matchedAccount?: string;
+  merchantOrParty?: string;
+  paymentMode: PaymentMode;
+  suggestedCategory?: string;
+  suggestedIncomeSource?: IncomeSource;
+  referenceId?: string;
+  status: SmsEntryStatus;
+  linkedRecordId?: string;
+  createdAt: string;
+}
+
 export interface UserProfile {
   uid: string;
   displayName: string;
   email: string;
+  phoneNumber?: string;
   currency: string;
   createdAt: string;
   updatedAt?: string;
   initialized?: boolean;
   readNotifications?: string[];
+  smsSettings?: SmsSyncSettings;
 }
 
 export type SyncStatus = 'idle' | 'syncing' | 'synced' | 'error';

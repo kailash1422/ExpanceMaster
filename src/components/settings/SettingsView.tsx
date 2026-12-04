@@ -14,17 +14,19 @@ import {
   CheckCircle2,
   AlertCircle,
   Loader2,
+  Phone,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { useFinancial } from '../../context/FinancialContext';
 import type { Account } from '../../types';
 import { formatINR } from '../../utils/formatters';
+import { isValidPhoneNumber } from '../../utils/phone';
 import { ConfirmDialog } from '../common/ConfirmDialog';
 import { CategoryModal } from '../expenses/CategoryModal';
 import { BankAccountModal } from '../accounts/BankAccountModal';
 
 export const SettingsView: React.FC = () => {
-  const { user, userProfile, updateDisplayName } = useAuth();
+  const { user, userProfile, updateProfileDetails } = useAuth();
   const {
     accounts,
     categories,
@@ -33,6 +35,7 @@ export const SettingsView: React.FC = () => {
     lendings,
     borrowings,
     recurring,
+    smsEntries,
     syncStatus,
     deleteAccount,
     resetAllData,
@@ -42,8 +45,10 @@ export const SettingsView: React.FC = () => {
 
   // Profile State
   const [draftProfileName, setDraftProfileName] = useState<string | null>(null);
+  const [draftPhoneNumber, setDraftPhoneNumber] = useState<string | null>(null);
   const profileName =
     draftProfileName ?? userProfile?.displayName ?? user?.displayName ?? '';
+  const profilePhone = draftPhoneNumber ?? userProfile?.phoneNumber ?? '';
   const [isSavingProfile, setIsSavingProfile] = useState(false);
 
   // Status feedback banner for DB / Profile operations
@@ -68,12 +73,23 @@ export const SettingsView: React.FC = () => {
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!profileName.trim()) return;
+    if (!isValidPhoneNumber(profilePhone, false)) {
+      setStatusBanner({
+        type: 'error',
+        message: 'Please enter a valid 10-to-15 digit phone number (e.g. +91 98765 43210).',
+      });
+      return;
+    }
     setIsSavingProfile(true);
     setStatusBanner(null);
     try {
-      await updateDisplayName(profileName);
+      await updateProfileDetails({
+        displayName: profileName,
+        phoneNumber: profilePhone,
+      });
       setDraftProfileName(null);
-      setStatusBanner({ type: 'success', message: 'Profile name updated in Firebase.' });
+      setDraftPhoneNumber(null);
+      setStatusBanner({ type: 'success', message: 'Profile name & phone number updated in Firebase.' });
     } catch (err) {
       setStatusBanner({
         type: 'error',
@@ -99,6 +115,7 @@ export const SettingsView: React.FC = () => {
       lendings,
       borrowings,
       recurring,
+      smsEntries,
       exportDate: new Date().toISOString(),
       userEmail: user?.email || undefined,
       app: 'Personal Expense & Financial Management System',
@@ -137,6 +154,7 @@ export const SettingsView: React.FC = () => {
             lendings: json.lendings || [],
             borrowings: json.borrowings || [],
             recurring: json.recurring || [],
+            smsEntries: json.smsEntries || [],
           });
           setStatusBanner({
             type: 'success',
@@ -205,7 +223,8 @@ export const SettingsView: React.FC = () => {
     incomes.length +
     lendings.length +
     borrowings.length +
-    recurring.length;
+    recurring.length +
+    smsEntries.length;
 
   return (
     <div className="space-y-6 animate-in fade-in duration-150">
@@ -267,7 +286,7 @@ export const SettingsView: React.FC = () => {
           </span>
         </div>
 
-        <form onSubmit={handleSaveProfile} className="grid grid-cols-1 md:grid-cols-3 gap-3 pt-1">
+        <form onSubmit={handleSaveProfile} className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3 pt-1">
           <div>
             <label className="block text-[11px] font-semibold text-slate-600 mb-1">
               Display Name
@@ -279,6 +298,21 @@ export const SettingsView: React.FC = () => {
               onChange={(e) => setDraftProfileName(e.target.value)}
               className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg focus:outline-none focus:border-blue-600"
             />
+          </div>
+          <div>
+            <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+              Mobile / Phone Number
+            </label>
+            <div className="relative">
+              <Phone className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+              <input
+                type="tel"
+                value={profilePhone}
+                onChange={(e) => setDraftPhoneNumber(e.target.value)}
+                placeholder="+91 98765 43210"
+                className="w-full pl-8 pr-3 py-2 text-xs border border-slate-300 rounded-lg focus:outline-none focus:border-blue-600"
+              />
+            </div>
           </div>
           <div>
             <label className="block text-[11px] font-semibold text-slate-600 mb-1">
@@ -308,7 +342,7 @@ export const SettingsView: React.FC = () => {
               disabled={isSavingProfile}
               className="px-4 py-2 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors cursor-pointer disabled:opacity-60 shrink-0"
             >
-              {isSavingProfile ? 'Saving...' : 'Update Name'}
+              {isSavingProfile ? 'Saving...' : 'Save Profile'}
             </button>
           </div>
         </form>
@@ -427,7 +461,7 @@ export const SettingsView: React.FC = () => {
         </div>
 
         {/* Collection Record Counts */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2.5">
+        <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2.5">
           {[
             { label: 'Accounts', count: accounts.length },
             { label: 'Categories', count: categories.length },
@@ -436,6 +470,7 @@ export const SettingsView: React.FC = () => {
             { label: 'Lendings', count: lendings.length },
             { label: 'Borrowings', count: borrowings.length },
             { label: 'Recurring', count: recurring.length },
+            { label: 'SMS Logs', count: smsEntries.length },
           ].map((col) => (
             <div
               key={col.label}

@@ -19,6 +19,7 @@ import {
 import { useAuth } from '../../context/AuthContext';
 import { useFinancial } from '../../context/FinancialContext';
 import { formatDate } from '../../utils/formatters';
+import { formatPhoneDisplay } from '../../utils/phone';
 import logoImg from '../../assets/rupeetrack-logo.png';
 
 interface TopNavbarProps {
@@ -262,6 +263,11 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({
                   <div className="p-3.5 border-b border-slate-100 bg-slate-50">
                     <p className="text-xs font-bold text-slate-800 truncate">{displayName}</p>
                     <p className="text-[11px] text-slate-500 truncate mt-0.5">{email}</p>
+                    {userProfile?.phoneNumber && (
+                      <p className="text-[11px] text-blue-600 font-medium truncate mt-0.5">
+                        {formatPhoneDisplay(userProfile.phoneNumber)}
+                      </p>
+                    )}
                   </div>
                   <div className="p-1.5 space-y-0.5">
                     <button

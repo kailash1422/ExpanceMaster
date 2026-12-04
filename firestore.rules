@@ -10,11 +10,13 @@ rules_version = '2';
 //   - uid: string (required, == userId & request.auth.uid, immutable once set)
 //   - displayName: string (required, 1..100 chars)
 //   - email: string (required, <= 254 chars, valid email or empty, immutable once initialized)
+//   - phoneNumber: string (optional, 0..30 chars)
 //   - currency: string (required, 1..10 chars)
 //   - createdAt: string (required, ISO timestamp, immutable once initialized)
 //   - updatedAt: string (optional, ISO timestamp)
 //   - initialized: bool (optional)
 //   - readNotifications: list of strings (optional, <= 500 items)
+//   - smsSettings: map (optional, keys: enabled, autoAdd, defaultExpenseAccount, defaultIncomeAccount, lastSyncedAt)
 //
 // Collection: users/{userId}/accounts/{accountId}
 // Document ID: Account.id
@@ -129,6 +131,28 @@ rules_version = '2';
 //   - notes: string (optional, 0..1000 chars)
 //   - paymentHistory: list of payment history maps (optional, <= 500 items)
 //
+// Collection: users/{userId}/smsEntries/{smsId}
+// Document ID: SmsEntry.id
+// Fields:
+//   - id: string (required, == smsId, 1..100 chars, immutable)
+//   - smsHash: string (required, 1..120 chars)
+//   - sender: string (required, 1..100 chars)
+//   - body: string (required, 1..2000 chars)
+//   - receivedAt: string (required, ISO timestamp)
+//   - date: string (required, YYYY-MM-DD)
+//   - type: string (required, 'debit' | 'credit')
+//   - amount: number (required, > 0 && <= 1e9)
+//   - accountHint: string (optional, 0..50 chars)
+//   - matchedAccount: string (optional, 0..100 chars)
+//   - merchantOrParty: string (optional, 0..150 chars)
+//   - paymentMode: string (required, PaymentMode enum)
+//   - suggestedCategory: string (optional, 0..100 chars)
+//   - suggestedIncomeSource: string (optional, IncomeSource enum)
+//   - referenceId: string (optional, 0..100 chars)
+//   - status: string (required, 'pending' | 'added' | 'ignored')
+//   - linkedRecordId: string (optional, 0..100 chars)
+//   - createdAt: string (required, ISO timestamp, immutable)
+//
 // ===============================================================
 
 service cloud.firestore {
@@ -233,10 +257,26 @@ service cloud.firestore {
     // Domain Validators
     // ===============================================================
 
+    function isValidSmsSettings(settings) {
+      return settings is map &&
+        settings.keys().hasOnly([
+          'enabled', 'autoAdd', 'defaultExpenseAccount',
+          'defaultIncomeAccount', 'lastSyncedAt'
+        ]) &&
+        (!('enabled' in settings) || settings.enabled is bool) &&
+        (!('autoAdd' in settings) || settings.autoAdd is bool) &&
+        (!('defaultExpenseAccount' in settings) ||
+         (settings.defaultExpenseAccount is string && settings.defaultExpenseAccount.size() <= 100)) &&
+        (!('defaultIncomeAccount' in settings) ||
+         (settings.defaultIncomeAccount is string && settings.defaultIncomeAccount.size() <= 100)) &&
+        (!('lastSyncedAt' in settings) ||
+         (settings.lastSyncedAt == '' || isValidISOTimestamp(settings.lastSyncedAt)));
+    }
+
     function isValidUserProfile(data, userId) {
       return hasOnlyAllowedFields([
-          'uid', 'displayName', 'email', 'currency',
-          'createdAt', 'updatedAt', 'initialized', 'readNotifications'
+          'uid', 'displayName', 'email', 'phoneNumber', 'currency',
+          'createdAt', 'updatedAt', 'initialized', 'readNotifications', 'smsSettings'
         ]) &&
         hasRequiredFields(['uid', 'displayName', 'email', 'currency', 'createdAt']) &&
         data.uid is string &&
@@ -246,11 +286,13 @@ service cloud.firestore {
         data.email is string &&
         data.email.size() <= 254 &&
         (data.email == '' || isValidEmail(data.email)) &&
+        isValidOptionalString('phoneNumber', 0, 30) &&
         validStringLength('currency', 1, 10) &&
         isValidISOTimestamp(data.createdAt) &&
         (!('updatedAt' in data) || isValidISOTimestamp(data.updatedAt)) &&
         (!('initialized' in data) || data.initialized is bool) &&
-        (!('readNotifications' in data) || isValidStringList(data.readNotifications, 500, 120));
+        (!('readNotifications' in data) || isValidStringList(data.readNotifications, 500, 120)) &&
+        (!('smsSettings' in data) || isValidSmsSettings(data.smsSettings));
     }
 
     function isValidUserProfileUpdate(data, existing, userId) {
@@ -509,6 +551,44 @@ service cloud.firestore {
             isValidPaymentHistoryItem(data.paymentHistory[data.paymentHistory.size() - 1])))));
     }
 
+    function isValidSmsEntry(data, smsId) {
+      return hasOnlyAllowedFields([
+          'id', 'smsHash', 'sender', 'body', 'receivedAt', 'date', 'type',
+          'amount', 'accountHint', 'matchedAccount', 'merchantOrParty',
+          'paymentMode', 'suggestedCategory', 'suggestedIncomeSource',
+          'referenceId', 'status', 'linkedRecordId', 'createdAt'
+        ]) &&
+        hasRequiredFields([
+          'id', 'smsHash', 'sender', 'body', 'receivedAt', 'date', 'type',
+          'amount', 'paymentMode', 'status', 'createdAt'
+        ]) &&
+        data.id is string &&
+        data.id == smsId &&
+        data.id.size() >= 1 &&
+        data.id.size() <= 100 &&
+        validStringLength('smsHash', 1, 120) &&
+        validStringLength('sender', 1, 100) &&
+        validStringLength('body', 1, 2000) &&
+        isValidISOTimestamp(data.receivedAt) &&
+        isValidISODate(data.date) &&
+        data.type in ['debit', 'credit'] &&
+        isValidPositiveAmount(data.amount) &&
+        isValidOptionalString('accountHint', 0, 50) &&
+        isValidOptionalString('matchedAccount', 0, 100) &&
+        isValidOptionalString('merchantOrParty', 0, 150) &&
+        isValidPaymentMode(data.paymentMode) &&
+        isValidOptionalString('suggestedCategory', 0, 100) &&
+        (!('suggestedIncomeSource' in data) ||
+         data.suggestedIncomeSource in [
+           'Monthly Salary', 'Freelancing', 'Business Income', 'Interest Income',
+           'Investment Returns', 'Gift Received', 'Refund', 'Other Income'
+         ]) &&
+        isValidOptionalString('referenceId', 0, 100) &&
+        data.status in ['pending', 'added', 'ignored'] &&
+        isValidOptionalString('linkedRecordId', 0, 100) &&
+        isValidISOTimestamp(data.createdAt);
+    }
+
     // ===============================================================
     // Collection Rules
     // ===============================================================
@@ -584,6 +664,15 @@ service cloud.firestore {
         allow update: if isOwner(userId) &&
           isValidRecurring(request.resource.data, recurringId) &&
           areImmutableFieldsUnchanged(['id']);
+        allow delete: if isOwner(userId);
+      }
+
+      match /smsEntries/{smsId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidSmsEntry(request.resource.data, smsId);
+        allow update: if isOwner(userId) &&
+          isValidSmsEntry(request.resource.data, smsId) &&
+          areImmutableFieldsUnchanged(['id', 'createdAt']);
         allow delete: if isOwner(userId);
       }
     }

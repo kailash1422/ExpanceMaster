@@ -18,6 +18,7 @@ import type {
   LendingRecord,
   BorrowingRecord,
   RecurringPayment,
+  SmsEntry,
   UserProfile,
 } from '../types';
 import {
@@ -37,7 +38,8 @@ export type UserCollectionName =
   | 'incomes'
   | 'lendings'
   | 'borrowings'
-  | 'recurring';
+  | 'recurring'
+  | 'smsEntries';
 
 export const USER_COLLECTIONS: UserCollectionName[] = [
   'accounts',
@@ -47,6 +49,7 @@ export const USER_COLLECTIONS: UserCollectionName[] = [
   'lendings',
   'borrowings',
   'recurring',
+  'smsEntries',
 ];
 
 export interface FinancialDataSnapshot {
@@ -57,6 +60,7 @@ export interface FinancialDataSnapshot {
   lendings: LendingRecord[];
   borrowings: BorrowingRecord[];
   recurring: RecurringPayment[];
+  smsEntries?: SmsEntry[];
 }
 
 export const starterAccounts: Account[] = [
@@ -115,7 +119,12 @@ async function commitOperationsInChunks(
 
 export async function ensureUserInitialized(
   uid: string,
-  profile: { displayName: string; email: string; seedSampleData?: boolean }
+  profile: {
+    displayName: string;
+    email: string;
+    phoneNumber?: string;
+    seedSampleData?: boolean;
+  }
 ): Promise<UserProfile> {
   const userRef = getUserDocRef(uid);
   const snap = await getDoc(userRef);
@@ -129,11 +138,16 @@ export async function ensureUserInitialized(
     uid,
     displayName: profile.displayName || profile.email.split('@')[0] || 'User',
     email: profile.email,
+    ...(profile.phoneNumber ? { phoneNumber: profile.phoneNumber } : {}),
     currency: 'INR',
     createdAt: now,
     updatedAt: now,
     initialized: true,
     readNotifications: [],
+    smsSettings: {
+      enabled: false,
+      autoAdd: false,
+    },
   };
 
   const operations: Array<(batch: WriteBatch) => void> = [
@@ -150,6 +164,7 @@ export async function ensureUserInitialized(
         lendings: initialLendings,
         borrowings: initialBorrowings,
         recurring: initialRecurring,
+        smsEntries: [],
       }
     : {
         accounts: starterAccounts,
@@ -159,10 +174,11 @@ export async function ensureUserInitialized(
         lendings: [],
         borrowings: [],
         recurring: [],
+        smsEntries: [],
       };
 
   for (const colName of USER_COLLECTIONS) {
-    for (const item of dataToSeed[colName]) {
+    for (const item of dataToSeed[colName] || []) {
       const ref = getUserItemDocRef(uid, colName, item.id);
       operations.push((batch) => batch.set(ref, stripUndefined(item)));
     }
