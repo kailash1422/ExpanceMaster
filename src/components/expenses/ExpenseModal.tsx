@@ -3,6 +3,7 @@ import { X, Upload, Tag, Calendar, IndianRupee, Store, FileText, Check } from 'l
 import { useFinancial } from '../../context/FinancialContext';
 import type { Expense, PaymentMode } from '../../types';
 import { parseDateToISO } from '../../utils/formatters';
+import { AccountSelectField } from '../accounts/AccountSelectField';
 
 interface ExpenseModalProps {
   isOpen: boolean;
@@ -45,6 +46,7 @@ export const ExpenseModal: React.FC<ExpenseModalProps> = ({
   const subcategoryOptions = currentCategoryObj?.subcategories || [];
 
   useEffect(() => {
+    if (!isOpen) return;
     if (expenseToEdit) {
       setDate(expenseToEdit.date);
       setTitle(expenseToEdit.title);
@@ -73,7 +75,8 @@ export const ExpenseModal: React.FC<ExpenseModalProps> = ({
       setAttachment(undefined);
       setFileName('');
     }
-  }, [expenseToEdit, isOpen, categories, accounts]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [expenseToEdit, isOpen]);
 
   if (!isOpen) return null;
 
@@ -290,22 +293,11 @@ export const ExpenseModal: React.FC<ExpenseModalProps> = ({
               </select>
             </div>
 
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">
-                Paid From Account *
-              </label>
-              <select
-                value={paidFromAccount}
-                onChange={(e) => setPaidFromAccount(e.target.value)}
-                className="w-full text-xs sm:text-sm px-3 py-2 border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
-              >
-                {accounts.map((acc) => (
-                  <option key={acc.id} value={acc.name}>
-                    {acc.name} ({acc.type})
-                  </option>
-                ))}
-              </select>
-            </div>
+            <AccountSelectField
+              label="Paid From Account *"
+              value={paidFromAccount}
+              onChange={setPaidFromAccount}
+            />
           </div>
 
           {/* Row 5: Tags */}

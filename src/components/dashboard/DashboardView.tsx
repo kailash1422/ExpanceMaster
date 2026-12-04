@@ -1,10 +1,11 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { FinancialSummaryCards } from './FinancialSummaryCards';
 import { DashboardCharts } from './DashboardCharts';
 import { DashboardSections } from './DashboardSections';
-import { Plus, Download, FileSpreadsheet } from 'lucide-react';
+import { Plus, FileSpreadsheet, Building2 } from 'lucide-react';
 import { useFinancial } from '../../context/FinancialContext';
 import { exportFinancialSummaryExcel } from '../../utils/exportUtils';
+import { BankAccountModal } from '../accounts/BankAccountModal';
 
 interface DashboardViewProps {
   onNavigateTab: (tab: string) => void;
@@ -18,6 +19,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   onOpenRecoveryModal,
 }) => {
   const { incomes, expenses, lendings, borrowings, recurring } = useFinancial();
+  const [isAddBankOpen, setIsAddBankOpen] = useState(false);
 
   const handleExportAll = () => {
     exportFinancialSummaryExcel(incomes, expenses, lendings, borrowings, recurring);
@@ -34,7 +36,14 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            onClick={() => setIsAddBankOpen(true)}
+            className="flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-blue-700 bg-blue-50 border border-blue-200 rounded-lg hover:bg-blue-100 transition-colors shadow-2xs cursor-pointer"
+          >
+            <Building2 className="w-3.5 h-3.5 text-blue-600" />
+            <span>Add Bank</span>
+          </button>
           <button
             onClick={handleExportAll}
             className="flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors shadow-2xs cursor-pointer"
@@ -63,6 +72,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         onNavigateTab={onNavigateTab}
         onOpenRecoveryModal={onOpenRecoveryModal}
         onOpenQuickAdd={onOpenQuickAdd}
+      />
+
+      <BankAccountModal
+        isOpen={isAddBankOpen}
+        onClose={() => setIsAddBankOpen(false)}
+        defaultType="Bank"
       />
     </div>
   );

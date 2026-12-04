@@ -94,7 +94,7 @@ interface FinancialContextType {
   addCategory: (category: Omit<Category, 'id'>) => void;
   updateCategory: (id: string, category: Partial<Category>) => void;
   deleteCategory: (id: string) => void;
-  addAccount: (account: Omit<Account, 'id'>) => void;
+  addAccount: (account: Omit<Account, 'id'>) => Account | undefined;
   updateAccount: (id: string, account: Partial<Account>) => void;
   deleteAccount: (id: string) => void;
 
@@ -778,10 +778,11 @@ const deleteLending = (id: string) => {
         void runDbAction(() => removeUserItem(uid, 'categories', id));
       };
 
-      const addAccount = (acc: Omit<Account, 'id'>) => {
-        if (!uid) return;
+      const addAccount = (acc: Omit<Account, 'id'>): Account | undefined => {
+        if (!uid) return undefined;
         const newAcc: Account = { ...acc, id: generateId('ACC') };
         void runDbAction(() => upsertUserItem(uid, 'accounts', newAcc));
+        return newAcc;
       };
 
       const updateAccount = (id: string, acc: Partial<Account>) => {

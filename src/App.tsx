@@ -12,6 +12,7 @@ import { LendingView } from './components/lending/LendingView';
 import { BorrowingView } from './components/borrowing/BorrowingView';
 import { RecurringView } from './components/recurring/RecurringView';
 import { ReportsView } from './components/reports/ReportsView';
+import { BankAccountsView } from './components/accounts/BankAccountsView';
 import { SettingsView } from './components/settings/SettingsView';
 import { QuickAddModal } from './components/common/QuickAddModal';
 import { RecoveryModal } from './components/lending/RecoveryModal';
@@ -87,6 +88,8 @@ export const MainApp: React.FC = () => {
               {activeTab === 'borrowing' && <BorrowingView />}
 
               {activeTab === 'recurring' && <RecurringView />}
+
+              {activeTab === 'accounts' && <BankAccountsView />}
 
               {activeTab === 'reports' && <ReportsView />}
 

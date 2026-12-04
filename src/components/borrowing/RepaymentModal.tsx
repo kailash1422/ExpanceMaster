@@ -3,6 +3,7 @@ import { X, Calendar, Check, ArrowUpRight } from 'lucide-react';
 import { useFinancial } from '../../context/FinancialContext';
 import type { PaymentMode } from '../../types';
 import { formatINR, parseDateToISO } from '../../utils/formatters';
+import { AccountSelectField } from '../accounts/AccountSelectField';
 
 interface RepaymentModalProps {
   isOpen: boolean;
@@ -49,7 +50,8 @@ export const RepaymentModal: React.FC<RepaymentModalProps> = ({
       setReferenceNumber('');
       setNotes('');
     }
-  }, [isOpen, accounts]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen]);
 
   if (!isOpen || !currentBorrowing) return null;
 
@@ -157,22 +159,12 @@ export const RepaymentModal: React.FC<RepaymentModalProps> = ({
               />
             </div>
 
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">
-                Paid From Account *
-              </label>
-              <select
-                value={paidFromAccount}
-                onChange={(e) => setPaidFromAccount(e.target.value)}
-                className="w-full text-xs sm:text-sm px-3 py-2 border border-slate-300 rounded-lg bg-white focus:outline-none"
-              >
-                {accounts.map((acc) => (
-                  <option key={acc.id} value={acc.name}>
-                    {acc.name}
-                  </option>
-                ))}
-              </select>
-            </div>
+            <AccountSelectField
+              label="Paid From Account *"
+              value={paidFromAccount}
+              onChange={setPaidFromAccount}
+              showType={false}
+            />
           </div>
 
           {/* Payment Mode & Ref */}

@@ -1,9 +1,10 @@
 import React, { useState } from 'react';
-import { X, Receipt, TrendingUp, HandCoins, Landmark } from 'lucide-react';
+import { X, Receipt, TrendingUp, HandCoins, Landmark, Building2 } from 'lucide-react';
 import { ExpenseModal } from '../expenses/ExpenseModal';
 import { IncomeModal } from '../income/IncomeModal';
 import { LendingModal } from '../lending/LendingModal';
 import { BorrowingModal } from '../borrowing/BorrowingModal';
+import { BankAccountModal } from '../accounts/BankAccountModal';
 
 interface QuickAddModalProps {
   isOpen: boolean;
@@ -12,12 +13,12 @@ interface QuickAddModalProps {
 
 export const QuickAddModal: React.FC<QuickAddModalProps> = ({ isOpen, onClose }) => {
   const [selectedType, setSelectedType] = useState<
-    'picker' | 'expense' | 'income' | 'lending' | 'borrowing'
+    'picker' | 'expense' | 'income' | 'lending' | 'borrowing' | 'bank'
   >('picker');
 
   if (!isOpen) return null;
 
-  const handleSelectType = (type: 'expense' | 'income' | 'lending' | 'borrowing') => {
+  const handleSelectType = (type: 'expense' | 'income' | 'lending' | 'borrowing' | 'bank') => {
     setSelectedType(type);
   };
 
@@ -37,6 +38,9 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({ isOpen, onClose })
   }
   if (selectedType === 'borrowing') {
     return <BorrowingModal isOpen={true} onClose={handleCloseAll} />;
+  }
+  if (selectedType === 'bank') {
+    return <BankAccountModal isOpen={true} onClose={handleCloseAll} defaultType="Bank" />;
   }
 
   return (
@@ -111,6 +115,22 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({ isOpen, onClose })
             <div>
               <p className="text-sm font-bold text-slate-800">Money Taken</p>
               <p className="text-[11px] text-slate-400 mt-0.5">Loan borrowed from someone</p>
+            </div>
+          </button>
+
+          {/* Add Bank */}
+          <button
+            onClick={() => handleSelectType('bank')}
+            className="col-span-2 p-4 rounded-xl border border-slate-200 hover:border-blue-400 hover:bg-blue-50/50 text-left transition-all cursor-pointer group flex items-center gap-4"
+          >
+            <div className="w-10 h-10 rounded-lg bg-blue-100 text-blue-600 flex items-center justify-center group-hover:scale-105 transition-transform shrink-0">
+              <Building2 className="w-5 h-5" />
+            </div>
+            <div>
+              <p className="text-sm font-bold text-slate-800">Add Bank / Account</p>
+              <p className="text-[11px] text-slate-400 mt-0.5">
+                Link a new bank account, credit card, wallet, or cash
+              </p>
             </div>
           </button>
         </div>

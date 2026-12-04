@@ -3,6 +3,7 @@ import { X, Calendar, Upload, FileText, Check } from 'lucide-react';
 import { useFinancial } from '../../context/FinancialContext';
 import type { Income, IncomeSource, PaymentMode } from '../../types';
 import { parseDateToISO } from '../../utils/formatters';
+import { AccountSelectField } from '../accounts/AccountSelectField';
 
 interface IncomeModalProps {
   isOpen: boolean;
@@ -48,6 +49,7 @@ export const IncomeModal: React.FC<IncomeModalProps> = ({
   const [fileName, setFileName] = useState<string>('');
 
   useEffect(() => {
+    if (!isOpen) return;
     if (incomeToEdit) {
       setDate(incomeToEdit.date);
       setSource(incomeToEdit.source);
@@ -69,7 +71,8 @@ export const IncomeModal: React.FC<IncomeModalProps> = ({
       setAttachment(undefined);
       setFileName('');
     }
-  }, [incomeToEdit, isOpen, accounts]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [incomeToEdit, isOpen]);
 
   if (!isOpen) return null;
 
@@ -212,22 +215,11 @@ export const IncomeModal: React.FC<IncomeModalProps> = ({
 
           {/* Row 3: Received in Account & Payment Mode */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">
-                Received In Account *
-              </label>
-              <select
-                value={receivedInAccount}
-                onChange={(e) => setReceivedInAccount(e.target.value)}
-                className="w-full text-xs sm:text-sm px-3 py-2 border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/20"
-              >
-                {accounts.map((acc) => (
-                  <option key={acc.id} value={acc.name}>
-                    {acc.name} ({acc.type})
-                  </option>
-                ))}
-              </select>
-            </div>
+            <AccountSelectField
+              label="Received In Account *"
+              value={receivedInAccount}
+              onChange={setReceivedInAccount}
+            />
 
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">

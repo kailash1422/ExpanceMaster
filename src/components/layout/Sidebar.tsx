@@ -11,6 +11,7 @@ import {
   X,
   CreditCard,
   LogOut,
+  Building2,
 } from 'lucide-react';
 import logoImg from '../../assets/rupeetrack-logo.png';
 import { useAuth } from '../../context/AuthContext';
@@ -39,7 +40,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   setIsOpen,
 }) => {
   const { user, userProfile, logout } = useAuth();
-  const { lendings, borrowings, recurring } = useFinancial();
+  const { accounts, lendings, borrowings, recurring } = useFinancial();
 
   const displayName =
     userProfile?.displayName || user?.displayName || user?.email?.split('@')[0] || 'User';
@@ -81,6 +82,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
       icon: CalendarClock,
       badge: activeRecurringCount > 0 ? activeRecurringCount : undefined,
       badgeColor: 'bg-blue-100 text-blue-700',
+    },
+    {
+      id: 'accounts',
+      label: 'Banks & Accounts',
+      icon: Building2,
+      badge: accounts.length > 0 ? accounts.length : undefined,
+      badgeColor: 'bg-slate-800 text-slate-300',
     },
     { id: 'reports', label: 'Reports & Health', icon: BarChart3 },
     { id: 'settings', label: 'Accounts & Database', icon: Sliders },

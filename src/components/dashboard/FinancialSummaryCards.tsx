@@ -53,7 +53,7 @@ export const FinancialSummaryCards: React.FC<FinancialSummaryCardsProps> = ({ on
       borderColor: 'border-blue-200/60',
       badge: 'Net Liquidity',
       badgeClass: 'bg-blue-100 text-blue-800',
-      tab: 'settings',
+      tab: 'accounts',
     },
     {
       title: 'Money Given (Lent)',
